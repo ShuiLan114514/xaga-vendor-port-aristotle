@@ -2329,7 +2329,7 @@ diff --git a/drivers/media/platform/mtk-isp/imgsys/mtk_imgsys-cmdq.c b/drivers/m
 diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c
 --- a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c
 +++ b/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c
-@@ -291,6 +291,110 @@
+@@ -291,6 +291,115 @@
  	return val;
  }
  
@@ -2340,6 +2340,11 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
 +static struct mtk_raw_pad_config s_raw_try_cfg[RAW_PIPELINE_NUM][MTK_RAW_PIPELINE_PADS_NUM];
 +static bool s_raw_try_inited[RAW_PIPELINE_NUM];
 +static bool s_raw_is_v2_res[RAW_PIPELINE_NUM];
++
++bool mtk_cam_raw_is_v2_res(int pipe_id)
++{
++	return pipe_id >= 0 && pipe_id < RAW_PIPELINE_NUM && s_raw_is_v2_res[pipe_id];
++}
 +
 +static int mtk_raw_set_fmt(struct v4l2_subdev *sd,
 +			   struct v4l2_subdev_state *cfg,
@@ -2440,7 +2445,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  static int mtk_raw_get_ctrl(struct v4l2_ctrl *ctrl)
  {
  	struct mtk_cam_resource *user_res;
-@@ -302,13 +406,21 @@
+@@ -302,13 +411,21 @@
  	dev = pipeline->raw->devs[pipeline->id];
  
  	if (ctrl->id == V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC) {
@@ -2469,7 +2474,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  	} else if (ctrl->id == V4L2_CID_MTK_CAM_RAW_RESOURCE_UPDATE) {
  		ctrl->val = pipeline->sensor_mode_update;
  		dev_info(dev,
-@@ -648,13 +760,27 @@
+@@ -648,13 +765,27 @@
  {
  	struct mtk_raw_pipeline *pipeline;
  	struct mtk_cam_resource *res_user;
@@ -2498,7 +2503,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  
  	ret = mtk_cam_raw_res_store(pipeline, res_user);
  	pipeline->user_res = *res_user;
-@@ -663,6 +789,8 @@
+@@ -663,6 +794,8 @@
  		/* If the pipeline is streaming, pending the change */
  		dev_dbg(dev, "%s:pipe(%d): pending res calc has not been supported except bin\n",
  			__func__, pipeline->id);
@@ -2507,7 +2512,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  		return ret;
  	}
  
-@@ -673,9 +801,11 @@
+@@ -673,9 +806,11 @@
  		pipeline->feature_pending, pipeline->user_res.raw_res.feature,
  		pipeline->feature_active);
  
@@ -2522,7 +2527,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  
  	pipeline->res_config.sink_fmt = sink_fmt;
  	ret = mtk_cam_raw_try_res_ctrl(pipeline, res_user,
-@@ -684,6 +814,10 @@
+@@ -684,6 +819,10 @@
  	if (ret)
  		return -EINVAL;
  
@@ -2533,7 +2538,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  	return ret;
  }
  
-@@ -733,7 +867,9 @@
+@@ -733,7 +872,9 @@
  		pipeline->sync_id = *ctrl->p_new.p_s64;
  		break;
  	case V4L2_CID_MTK_CAM_MSTREAM_EXPOSURE:
@@ -2544,7 +2549,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  		pipeline->mstream_exposure.valid = 1;
  		break;
  	case V4L2_CID_MTK_CAM_HSF_EN:
-@@ -839,19 +975,44 @@
+@@ -839,19 +980,44 @@
  
  	switch (ctrl->id) {
  	case V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC:
@@ -2598,7 +2603,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  		}
  
  		dev_dbg(dev, "%s:pipe(%d): res ctrl start\n", __func__,
-@@ -860,6 +1021,9 @@
+@@ -860,6 +1026,9 @@
  					       &res_cfg.sink_fmt);
  		if (ret)
  			break;
@@ -2608,7 +2613,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  
  		dev_dbg(dev,
  				"%s:pipe(%d):streaming(%d), feature_pending(0x%x), feature_active(0x%x)\n",
-@@ -886,6 +1050,7 @@
+@@ -886,6 +1055,7 @@
  	case V4L2_CID_MTK_CAM_MSTREAM_EXPOSURE:
  	case V4L2_CID_MTK_CAM_FEATURE:
  	case V4L2_CID_MTK_CAM_CAMSYS_HW_MODE:
@@ -2616,7 +2621,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  		ret = 0;
  		break;
  	default:
-@@ -956,6 +1121,22 @@
+@@ -956,6 +1126,22 @@
  	case V4L2_CID_MTK_CAM_PDE_INFO:
  		ret = mtk_raw_pde_try_set_ctrl(ctrl, CAM_SET_CTRL);
  		break;
@@ -2639,7 +2644,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  	default:
  		ret = mtk_raw_set_res_ctrl(pipeline->raw->devs[pipeline->id],
  					   ctrl, &pipeline->res_config,
-@@ -1141,11 +1322,22 @@
+@@ -1141,11 +1327,22 @@
  	.ops = &cam_ctrl_ops,
  	.id = V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC,
  	.name = "resource ctrl",
@@ -2664,7 +2669,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  };
  
  static struct v4l2_ctrl_config cfg_res_update = {
-@@ -1164,10 +1356,10 @@
+@@ -1164,10 +1361,10 @@
  	.id = V4L2_CID_MTK_CAM_MSTREAM_EXPOSURE,
  	.name = "mstream exposure",
  	.type = V4L2_CTRL_TYPE_U32,
@@ -2677,7 +2682,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  };
  
  static const struct v4l2_ctrl_config mtk_cam_tg_flash_enable = {
-@@ -3424,8 +3616,14 @@
+@@ -3424,8 +3621,14 @@
  			 int padid, int which)
  {
  	/* format invalid and return default format */
@@ -2694,7 +2699,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  
  	if (WARN_ON(padid >= pipe->subdev.entity.num_pads))
  		return &pipe->cfg[0].mbus_fmt;
-@@ -3439,8 +3637,14 @@
+@@ -3439,8 +3642,14 @@
  			       int pad, int which)
  {
  	/* format invalid and return default format */
@@ -2711,7 +2716,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  
  	if (WARN_ON(pad >= pipe->subdev.entity.num_pads))
  		return &pipe->cfg[0].crop;
-@@ -3473,10 +3677,25 @@
+@@ -3473,10 +3682,25 @@
  		return false;
  	}
  
@@ -2741,7 +2746,7 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.c b/dr
  	}
  
  	dev_dbg(sd->v4l2_dev->dev, "%s:sensor:%d/%d/%lld/%d/%d, raw:%d/%d/%d/%d/%d/%d/%d/%d/%lld/%d\n",
-@@ -5961,6 +6180,7 @@
+@@ -5961,6 +6185,7 @@
  		ctrl->flags |= V4L2_CTRL_FLAG_EXECUTE_ON_WRITE;
  
  	v4l2_ctrl_new_custom(ctrl_hdlr, &mstream_exposure, NULL);
@@ -3267,7 +3272,21 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_ioctl.c b/drivers/misc
 diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c
 --- a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c
 +++ b/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c
-@@ -396,14 +396,18 @@
+@@ -166,8 +166,11 @@
+ 			acbs[j].size = ksubcmd->cmdbufs[j].size;
+ 		}
+ 
+-		ret = mdw_dev_validation(mpriv, ksubcmd->info->type,
+-			acbs, ksubcmd->info->num_cmdbufs);
++		if (c->is_13t && ksubcmd->info->type == APUSYS_DEVICE_MVPU)
++			ret = 0;
++		else
++			ret = mdw_dev_validation(mpriv, ksubcmd->info->type,
++				acbs, ksubcmd->info->num_cmdbufs);
+ 		kfree(acbs);
+ 		acbs = NULL;
+ 		if (ret)
+@@ -396,14 +399,18 @@
  		return -EINVAL;
  	}
  
@@ -3294,7 +3313,7 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/m
  	}
  
  	return 0;
-@@ -569,6 +573,21 @@
+@@ -569,6 +576,21 @@
  			c->einfos->c.total_us, c->pid, c->tgid);
  	}
  
@@ -3316,7 +3335,7 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/m
  	mutex_unlock(&c->mtx);
  	mdw_cmd_delete(c);
  
-@@ -590,8 +609,8 @@
+@@ -590,8 +612,8 @@
  	mdw_cmd_run(c->mpriv, c);
  }
  
@@ -3327,7 +3346,7 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/m
  {
  	struct mdw_cmd_in *in = (struct mdw_cmd_in *)args;
  	struct mdw_cmd *c = NULL;
-@@ -611,6 +630,7 @@
+@@ -611,6 +633,7 @@
  		goto out;
  
  	c->mpriv = mpriv;
@@ -3335,7 +3354,7 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/m
  
  	/* setup cmd info */
  	c->pid = current->pid;
-@@ -642,10 +662,44 @@
+@@ -642,10 +665,44 @@
  	c->subcmds = kzalloc(c->num_subcmds * sizeof(*c->subcmds), GFP_KERNEL);
  	if (!c->subcmds)
  		goto put_execinfos;
@@ -3384,7 +3403,7 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/m
  	}
  	if (mdw_cmd_sc_sanity_check(c)) {
  		mdw_drv_err("sc sanity check fail\n");
-@@ -714,22 +768,25 @@
+@@ -714,22 +771,25 @@
  	return c;
  }
  
@@ -3412,7 +3431,7 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/m
  	memset(args, 0, sizeof(*args));
  
  	/* get sync_file fd */
-@@ -765,6 +822,8 @@
+@@ -765,6 +825,8 @@
  	/* assign fd */
  	fd_install(fd, sync_file->file);
  	args->out.exec.fence = fd;
@@ -3421,7 +3440,7 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/m
  	mdw_flw_debug("async fd(%d)\n", fd);
  	goto out;
  
-@@ -785,7 +844,7 @@
+@@ -785,7 +847,7 @@
  
  	switch (args->in.op) {
  	case MDW_CMD_IOCTL_RUN:
@@ -3430,7 +3449,7 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/m
  		break;
  
  	default:
-@@ -796,3 +855,44 @@
+@@ -796,3 +858,44 @@
  
  	return ret;
  }
@@ -3475,3 +3494,125 @@ diff --git a/drivers/misc/mediatek/apusys/midware/2.0/mdw_cmd.c b/drivers/misc/m
 +	}
 +	return ret;
 +}
+diff --git a/drivers/misc/mediatek/apusys/midware/2.0/rv/mdw_rv_cmd.c b/drivers/misc/mediatek/apusys/midware/2.0/rv/mdw_rv_cmd.c
+--- a/drivers/misc/mediatek/apusys/midware/2.0/rv/mdw_rv_cmd.c
++++ b/drivers/misc/mediatek/apusys/midware/2.0/rv/mdw_rv_cmd.c
+@@ -114,7 +114,9 @@
+ 	cmdbuf_infos_ofs = cb_size;
+ 	cb_size += (c->num_cmdbufs * sizeof(struct mdw_rv_msg_cb));
+ 	exec_infos_ofs = cb_size;
+-	cb_size += c->exec_infos->size;
++	/* Dual-ABI: RV firmware always uses native 32B mdw_subcmd_exec_info */
++	cb_size += sizeof(struct mdw_cmd_exec_info) +
++		c->num_subcmds * sizeof(struct mdw_subcmd_exec_info);
+ 
+ 	/* allocate communicate buffer */
+ 	rc->cb = mdw_mem_pool_alloc(&mpriv->cmd_buf_pool, cb_size,
+@@ -224,17 +226,22 @@
+ 			(uint64_t)c->mpriv, c->uid, c->kid,
+ 			c->rvid, rc->cb->size);
+ 
+-	/* copy exec infos */
+-	rmc = (struct mdw_rv_msg_cmd *)rc->cb->vaddr;
+-	if (rmc->exec_infos_offset + c->exec_infos->size != rc->cb->size) {
+-		mdw_drv_warn("c(0x%llx/0x%llx/0x%llx) execinfos size(%u/%u) not matched\n",
+-			c->uid, c->kid, c->rvid,
+-			rmc->exec_infos_offset + c->exec_infos->size,
+-			rc->cb->size);
+-	} else {
+-		memcpy(c->exec_infos->vaddr,
+-			rc->cb->vaddr + rmc->exec_infos_offset,
+-			c->exec_infos->size);
++	/* copy exec infos (use native RV size; mdw_cmd_complete expands for 13T) */
++	{
++		uint32_t rv_einfo_sz = sizeof(struct mdw_cmd_exec_info) +
++			c->num_subcmds * sizeof(struct mdw_subcmd_exec_info);
++
++		rmc = (struct mdw_rv_msg_cmd *)rc->cb->vaddr;
++		if (rmc->exec_infos_offset + rv_einfo_sz != rc->cb->size) {
++			mdw_drv_warn("c(0x%llx/0x%llx/0x%llx) execinfos size(%u/%u) not matched\n",
++				c->uid, c->kid, c->rvid,
++				rmc->exec_infos_offset + rv_einfo_sz,
++				rc->cb->size);
++		} else {
++			memcpy(c->exec_infos->vaddr,
++				rc->cb->vaddr + rmc->exec_infos_offset,
++				rv_einfo_sz);
++		}
+ 	}
+ 
+ 	mdw_mem_pool_free(rc->cb);
+diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.h b/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.h
+--- a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.h
++++ b/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam-raw.h
+@@ -457,6 +457,7 @@
+ 				void *data);
+ #endif
+ 
++bool mtk_cam_raw_is_v2_res(int pipe_id);
+ extern struct platform_driver mtk_cam_raw_driver;
+ extern struct platform_driver mtk_cam_yuv_driver;
+ 
+diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam.c b/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam.c
+--- a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam.c
++++ b/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam.c
+@@ -4862,6 +4862,28 @@
+ 
+ 	memcpy(frame_data, &req_stream_data->frame_params,
+ 	       sizeof(req_stream_data->frame_params));
++	if (ctx->pipe && mtk_cam_raw_is_v2_res(ctx->pipe->id)) {
++		for (i = 0; i < CAM_MAX_IMAGE_INPUT; i++) {
++			u32 f = frame_data->img_ins[i].fmt.format;
++
++			if (f >= MTKCAM_IPI_IMG_FMT_UFBC_NV12 &&
++			    f <= MTKCAM_IPI_IMG_FMT_BAYER10_MIPI)
++				frame_data->img_ins[i].fmt.format = f + 8;
++			else if (f >= MTKCAM_IPI_IMG_FMT_FG_BAYER8_3P &&
++				 f <= MTKCAM_IPI_IMG_FMT_FG_BAYER12_3P_PACKED)
++				frame_data->img_ins[i].fmt.format = f + 4;
++		}
++		for (i = 0; i < CAM_MAX_IMAGE_OUTPUT; i++) {
++			u32 f = frame_data->img_outs[i].fmt.format;
++
++			if (f >= MTKCAM_IPI_IMG_FMT_UFBC_NV12 &&
++			    f <= MTKCAM_IPI_IMG_FMT_BAYER10_MIPI)
++				frame_data->img_outs[i].fmt.format = f + 8;
++			else if (f >= MTKCAM_IPI_IMG_FMT_FG_BAYER8_3P &&
++				 f <= MTKCAM_IPI_IMG_FMT_FG_BAYER12_3P_PACKED)
++				frame_data->img_outs[i].fmt.format = f + 4;
++		}
++	}
+ 	frame_data->cur_workbuf_offset =
+ 		buf_entry->buffer.iova -
+ 		cam->ctxs[session->session_id].buf_pool.working_buf_iova;
+@@ -5575,6 +5597,9 @@
+ 	mf_code = mf->code & 0xffff; /* todo: sensor mode issue, need patch */
+ 	cfg_in_param->raw_pixel_id = mtk_cam_get_sensor_pixel_id(mf_code);
+ 	cfg_in_param->fmt = mtk_cam_get_sensor_fmt(mf_code);
++	if (ctx->pipe && mtk_cam_raw_is_v2_res(ctx->pipe->id) &&
++	    cfg_in_param->fmt == MTKCAM_IPI_IMG_FMT_BAYER10_MIPI)
++		cfg_in_param->fmt += 8;
+ 	if (cfg_in_param->fmt == MTKCAM_IPI_IMG_FMT_UNKNOWN ||
+ 	    cfg_in_param->raw_pixel_id == MTKCAM_IPI_BAYER_PXL_ID_UNKNOWN) {
+ 		dev_dbg(dev, "unknown sd code:%d\n", mf_code);
+@@ -5831,6 +5856,9 @@
+ 	mf_code = mf->code & 0xffff; /* todo: sensor mode issue, need patch */
+ 	cfg_in_param->raw_pixel_id = mtk_cam_get_sensor_pixel_id(mf_code);
+ 	cfg_in_param->fmt = mtk_cam_get_sensor_fmt(mf_code);
++	if (ctx->pipe && mtk_cam_raw_is_v2_res(ctx->pipe->id) &&
++	    cfg_in_param->fmt == MTKCAM_IPI_IMG_FMT_BAYER10_MIPI)
++		cfg_in_param->fmt += 8;
+ 	if (cfg_in_param->fmt == MTKCAM_IPI_IMG_FMT_UNKNOWN ||
+ 	    cfg_in_param->raw_pixel_id == MTKCAM_IPI_BAYER_PXL_ID_UNKNOWN) {
+ 		dev_info(dev, "unknown sd code:%d\n", mf_code);
+--- a/drivers/input/touchscreen/NVT36672C/nt36xxx.c
++++ b/drivers/input/touchscreen/NVT36672C/nt36xxx.c
+@@ -1395,7 +1395,7 @@
+ 		} else {
+ 			NVT_ERR("esd_retry = %d, g_trigger_disp_esd_recovery true\n", esd_retry);
+  #ifdef CONFIG_MI_DISP_ESD_CHECK
+-			if (g_esd_ctx->panel_init) {
++			if (g_esd_ctx && g_esd_ctx->panel_init) {
+ 				atomic_set(&g_esd_ctx->ext_te_event, 1);
+ 				wake_up_interruptible(&g_esd_ctx->ext_te_wq);
+ 				nvt_esd_check_enable(false);

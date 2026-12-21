@@ -501,7 +501,7 @@ do
 done
 sed -i 's/smartpa_awinic_aw882xx/smartpa_nxp_tfa9874/g' "$WV/etc/audio_param/AudioParamOptions_vext.xml"
 
-# Xaga MT6895 ISP7 Camera stack (keep 13T libcameracustom.camera.isp.so & 198-stage core SQLite DBs)
+# Xaga MT6895 ISP7 Camera stack (keep 13T libcameracustom.so, libcameracustom.camera.isp.so & 198-stage core SQLite DBs)
 install_mt6895_camlib() {
   local arch="$1" name="$2"
   local src=""
@@ -529,15 +529,19 @@ for lib in \
   libcameracustom.eis.so \
   libcameracustom.flashlight.so \
   libcameracustom.lens.so \
-  libcameracustom.plugin.so \
-  libcameracustom.so
+  libcameracustom.plugin.so
 do
   install_mt6895_camlib lib64 "$lib"
   install_mt6895_camlib lib "$lib"
 done
-# Remove 13T aristotle sensor libs & tuning DBs, install all xaga/xagapro sensor libs & tuning DBs
-rm -f "$WV/lib64/aristotle"*_mipi_raw_*.so "$WV/lib64/mt6895/aristotle"*_mipi_raw_*.so \
-      "$WV/lib/aristotle"*_mipi_raw_*.so "$WV/lib/mt6895/aristotle"*_mipi_raw_*.so
+# Remove 13T aristotle sensor tuning libs (keep aristotle*_IdxMgr.so needed by 13T libcameracustom.so DT_NEEDED), install all xaga/xagapro sensor libs & tuning DBs
+for f in "$WV"/lib64/aristotle*_mipi_raw_*.so "$WV"/lib64/mt6895/aristotle*_mipi_raw_*.so \
+         "$WV"/lib/aristotle*_mipi_raw_*.so "$WV"/lib/mt6895/aristotle*_mipi_raw_*.so; do
+  case "$(basename "$f")" in
+    *_IdxMgr.so) ;;
+    *) rm -f "$f" ;;
+  esac
+done
 for f in /vendor/lib64/mt6895/xaga*_mipi_raw_*.so /vendor/lib64/mt6895/mtk000_mipi_raw_*.so; do
   if [ -e "$f" ]; then install_mt6895_camlib lib64 "$(basename "$f")"; fi
 done
@@ -587,6 +591,109 @@ printf '\x81\x00\xb0\x72' | dd of="$CAM_SO" bs=1 seek=255500 conv=notrunc 2>/dev
 [ "$(od -An -tx4 -j 255500 -N 4 "$CAM_SO" | tr -d ' \n')" = "72b00081" ] || { echo "ERROR: CAM patch 3 failed"; exit 1; }
 echo "  libcam.halsensor.so 3x4B ioctl patches verified OK"
 
+# 2b) libwa_sat.so @ 0x13e55e (1303902): "/system\0" -> "/vendor\0" (only 2 xrefs: DmaBufferAllocator & IonBufferAllocator)
+# Android 17 vendor linker namespace blocks dlopen("/system/lib64/libdmabufheap.so"); use /vendor/lib64/libdmabufheap.so instead
+WASAT_SO="$WV/lib64/libwa_sat.so"
+if [ -f "$WASAT_SO" ]; then
+  got_wasat=$(od -An -tx1 -j 1303902 -N 8 "$WASAT_SO" | tr -d ' \n')
+  if [ "$got_wasat" = "2f73797374656d00" ] || [ "$got_wasat" = "2f76656e646f7200" ]; then
+    printf '/vendor\x00' | dd of="$WASAT_SO" bs=1 seek=1303902 conv=notrunc 2>/dev/null
+    [ "$(od -An -tx1 -j 1303902 -N 8 "$WASAT_SO" | tr -d ' \n')" = "2f76656e646f7200" ] || { echo "ERROR: libwa_sat.so patch verify failed"; exit 1; }
+    echo "  libwa_sat.so 7B /system->/vendor patch verified OK"
+  else
+    echo "ERROR: unexpected bytes at libwa_sat.so:1303902 ($got_wasat)"
+    exit 1
+  fi
+fi
+
+# 2c) libcameracustom.so (64-bit & 32-bit): switch ARISTOTLE_BACK_WIDE multi-cam SAT/Bokeh recording from "Video" (mode 2, 1110 Mpix/s -> 1-RAW TG Overrun_Err)
+# to xagas5kgw1 native 16:9 single-RAW mode "custom5" (mode 9, 4640x2612@30fps, linelength=10080 -> 663 Mpix/s < 680 MHz) via exact same-length JSON in-place replacement
+patch_camcust_json() {
+  local so="$1" off1="$2" off2="$3"
+  [ -f "$so" ] || return 0
+  local new1='"SensorScenarioRecording":{"Zoom":"custom5","VSDoF":"custom5","3rdParty":"custom1","MtkDepthmap": "custom1"}'
+  local new2='"SensorScenarioRecording":["custom5","custom2"]'
+  printf '%s' "$new1" | dd of="$so" bs=1 seek="$off1" conv=notrunc 2>/dev/null
+  printf '%s' "$new2" | dd of="$so" bs=1 seek="$off2" conv=notrunc 2>/dev/null
+  local chk1 chk2
+  chk1=$(dd if="$so" bs=1 skip="$off1" count=108 2>/dev/null)
+  chk2=$(dd if="$so" bs=1 skip="$off2" count=47 2>/dev/null)
+  [ "$chk1" = "$new1" ] || { echo "ERROR: libcameracustom.so patch1 failed on $so"; exit 1; }
+  [ "$chk2" = "$new2" ] || { echo "ERROR: libcameracustom.so patch2 failed on $so"; exit 1; }
+}
+patch_camcust_json "$WV/lib64/mt6895/libcameracustom.so" 44791 47322
+patch_camcust_json "$WV/lib/mt6895/libcameracustom.so"   44982 47513
+echo "  libcameracustom.so (64/32-bit) ARISTOTLE_BACK_WIDE recording->custom5 JSON patches verified OK"
+
+# 2d) libmtkcam_thirdparty.customer.so @ 0x14bcfc (1359100): SatSensorControl::init
+# Cap mCameraNum to 2 (Ultra 0.6x + Wide 1x..20x), excluding xaga's 2MP fixed-focus Macro (cam2/xagagc02m1) from SAT
+# Fixes BOTH 2x color tint / no-AF AND 1080p30 4fps SyncHelper stall when cam2 is woken
+SAT_SO="$WV/lib64/mt6895/libmtkcam_thirdparty.customer.so"
+if [ -f "$SAT_SO" ]; then
+  got_sat=$(od -An -tx1 -j 1359100 -N 4 "$SAT_SO" | tr -d ' \n')
+  if [ "$got_sat" = "08fd42d3" ] || [ "$got_sat" = "48008052" ]; then
+    printf '\x48\x00\x80\x52' | dd of="$SAT_SO" bs=1 seek=1359100 conv=notrunc 2>/dev/null
+    [ "$(od -An -tx1 -j 1359100 -N 4 "$SAT_SO" | tr -d ' \n')" = "48008052" ] || { echo "ERROR: libmtkcam_thirdparty.customer.so patch verify failed"; exit 1; }
+    echo "  libmtkcam_thirdparty.customer.so SatSensorControl mCameraNum=2 patch verified OK"
+  else
+    echo "ERROR: unexpected bytes at libmtkcam_thirdparty.customer.so:1359100 ($got_sat)"
+    exit 1
+  fi
+fi
+
+# 2d2) libmtkcam_hal_core_featurepolicy.so @ 0x8476c (542572): evaluateP1DMASetting_Streaming
+# NOP `b.ne 0x84788` (e1000054 -> 1f2003d5) so ONLY master sensor (sensorId[0], cam7 Wide in SAT) sets global mcnrConfig;
+# prevents xaga's 2MP Macro (cam2, 1600x1200, dsNum=2) from overwriting 4K video dsNum=4 -> P2GMgr::checkIO SIGABRT (dsRatio 2 != P1F0/F1 ratio 4)!
+FP_SO="$WV/lib64/mt6895/libmtkcam_hal_core_featurepolicy.so"
+if [ -f "$FP_SO" ]; then
+  got_fp=$(od -An -tx1 -j 542572 -N 4 "$FP_SO" | tr -d ' \n')
+  if [ "$got_fp" = "e1000054" ] || [ "$got_fp" = "1f2003d5" ]; then
+    printf '\x1f\x20\x03\xd5' | dd of="$FP_SO" bs=1 seek=542572 conv=notrunc 2>/dev/null
+    [ "$(od -An -tx1 -j 542572 -N 4 "$FP_SO" | tr -d ' \n')" = "1f2003d5" ] || { echo "ERROR: libmtkcam_hal_core_featurepolicy.so patch verify failed"; exit 1; }
+    echo "  libmtkcam_hal_core_featurepolicy.so master-only global mcnrConfig patch verified OK"
+  else
+    echo "ERROR: unexpected bytes at libmtkcam_hal_core_featurepolicy.so:542572 ($got_fp)"
+    exit 1
+  fi
+fi
+
+# 2e) Prevent C2MtkVdec (/dev/video* scanner) from opening legacy camera dpe-vid V4L2 node (/dev/video78, missing v4l2_fh -> Linux 7.3 WARN_ON -> 18s ttyS0 hard lockup on every video thumbnail!)
+# On xaga 7.3 kernel, modules.load registers: video0/1=jpgenc, video2=16000000.vdec, video3=17020000.venc, video4..76=imgsys_fw, video77=aie, video78=dvp(dpe-vid), video79+=camisp.
+# Grant media:system 0660 ONLY to /dev/video0..3 (jpgenc + vdec + venc), keep /dev/video4+ camera:camera 0660, and drop camera group from media.c2 HAL!
+UEV_RC="$WV/etc/ueventd.rc"
+if [ -f "$UEV_RC" ]; then
+  awk '
+    /^\/dev\/video[0-3][[:space:]]/ { next }
+    /^\/dev\/video\*[[:space:]]/ {
+      print "/dev/video0      0660 media system"
+      print "/dev/video1      0660 media system"
+      print "/dev/video2      0660 media system"
+      print "/dev/video3      0660 media system"
+      print "/dev/video*      0660 camera camera"
+      next
+    }
+    { print $0 }
+  ' "$UEV_RC" > "${UEV_RC}.tmp" && mv -f "${UEV_RC}.tmp" "$UEV_RC"
+  chown 0:0 "$UEV_RC" && chmod 0644 "$UEV_RC"
+  grep -qE '^/dev/video3[[:space:]]+0660 media system$' "$UEV_RC" || { echo "ERROR: ueventd.rc /dev/video0..3 patch failed"; exit 1; }
+  grep -qE '^/dev/video\*[[:space:]]+0660 camera camera$' "$UEV_RC" || { echo "ERROR: ueventd.rc /dev/video* patch failed"; exit 1; }
+  echo "  ueventd.rc /dev/video0..3 -> media:system, /dev/video* -> camera:camera OK"
+fi
+INIT_MT6895="$WV/etc/init/hw/init.mt6895.rc"
+if [ -f "$INIT_MT6895" ]; then
+  if ! grep -q 'chown media system /dev/video2' "$INIT_MT6895"; then
+    sed -i '/chown media system \/dev\/video1/a\    chmod 0660 /dev/video2\n    chown media system /dev/video2\n    chmod 0660 /dev/video3\n    chown media system /dev/video3' "$INIT_MT6895"
+  fi
+  grep -q 'chown media system /dev/video3' "$INIT_MT6895" || { echo "ERROR: init.mt6895.rc /dev/video2..3 patch failed"; exit 1; }
+  echo "  init.mt6895.rc /dev/video2..3 -> media:system OK"
+fi
+C2_RC="$WV/etc/init/android.hardware.media.c2-mediatek-64b.rc"
+if [ -f "$C2_RC" ]; then
+  sed -i 's/group camera /group /' "$C2_RC"
+  grep -q 'group camera ' "$C2_RC" && { echo "ERROR: media.c2 rc group patch failed"; exit 1; }
+  echo "  android.hardware.media.c2-mediatek-64b.rc removed camera group OK"
+fi
+
 # 3) vendor.xiaomi.hardware.vibratorfeature.service: "/vibratorfeature\0" -> "/default\0..." (offset 21337) + VINTF XML
 VIB_BIN="$WV/bin/hw/vendor.xiaomi.hardware.vibratorfeature.service"
 printf '/default\x00\x00\x00\x00\x00\x00\x00\x00\x00' | dd of="$VIB_BIN" bs=1 seek=21337 conv=notrunc 2>/dev/null
@@ -594,51 +701,39 @@ sed -i 's|<fqname>IVibrator/vibratorfeature</fqname>|<fqname>IVibrator/default</
   "$WV/etc/vintf/manifest/vendor.xiaomi.hardware.vibratorfeature.service.xml"
 echo "  vibrator HAL + VINTF patched -> IVibrator/default OK"
 
-# 4) odm/bin/hw/mfp-daemon @ 0x10460 (66656): bypass /dev/mifp_id and force "fpc" branch + xaga side-FP sysfs perms
-MFP_BIN="$WO/bin/hw/mfp-daemon"
-printf '\xc8\xc0\x8c\xd2\x08\x6e\xac\xf2\xe8\x13\x00\xf9\xff\x17\x00\xf9\xff\x1b\x00\xf9\x14\x00\x80\x52\x03\x00\x00\x14' \
-  | dd of="$MFP_BIN" bs=1 seek=66656 conv=notrunc 2>/dev/null
-[ "$(od -An -tx4 -j 66656 -N 4 "$MFP_BIN" | tr -d ' \n')" = "d28cc0c8" ] || { echo "ERROR: mfp-daemon patch failed"; exit 1; }
-cat >> "$WO/etc/init/init.mfp-daemon.aidl.rc" << 'EOMFP'
-
-# xaga FPC1022 / Goodix side-mounted fingerprint sysfs & data dirs
-on boot
-    chmod 0666 /dev/goodix_fp
-    chown system system /dev/goodix_fp
-    chown system system /sys/bus/platform/devices/fingerprint/clk_enable
-    chmod 0660 /sys/bus/platform/devices/fingerprint/clk_enable
-    chown system system /sys/bus/platform/devices/fingerprint/power_ctrl
-    chmod 0660 /sys/bus/platform/devices/fingerprint/power_ctrl
-    chown system system /sys/bus/platform/devices/fingerprint/wakeup_enable
-    chmod 0660 /sys/bus/platform/devices/fingerprint/wakeup_enable
-    chown system system /sys/bus/platform/devices/fingerprint/hw_reset
-    chmod 0660 /sys/bus/platform/devices/fingerprint/hw_reset
-    chown system system /sys/bus/platform/devices/fingerprint/screen
-    chmod 0660 /sys/bus/platform/devices/fingerprint/screen
-    chown system system /sys/bus/platform/devices/fingerprint/irq
-    chmod 0660 /sys/bus/platform/devices/fingerprint/irq
-    chown system system /sys/bus/platform/devices/fingerprint/fingerdown_wait
-    chmod 0660 /sys/bus/platform/devices/fingerprint/fingerdown_wait
-    chown system system /sys/bus/spi/devices/spi3.0/clk_enable
-    chmod 0660 /sys/bus/spi/devices/spi3.0/clk_enable
-    chown system system /sys/bus/spi/devices/spi3.0/wakeup_enable
-    chmod 0660 /sys/bus/spi/devices/spi3.0/wakeup_enable
-    chown system system /sys/bus/spi/devices/spi3.0/hw_reset
-    chmod 0660 /sys/bus/spi/devices/spi3.0/hw_reset
-    chown system system /sys/bus/spi/devices/spi3.0/irq
-    chmod 0660 /sys/bus/spi/devices/spi3.0/irq
-    chown system system /sys/bus/spi/devices/spi3.0/screen
-    chmod 0660 /sys/bus/spi/devices/spi3.0/screen
-    chown system system /sys/bus/spi/devices/spi3.0/power_ctrl
-    chmod 0660 /sys/bus/spi/devices/spi3.0/power_ctrl
-    chown system system /sys/bus/spi/devices/spi3.0/fingerdown_wait
-    chmod 0660 /sys/bus/spi/devices/spi3.0/fingerdown_wait
-
-on post-fs-data
-    mkdir /data/vendor/fpc 0770 system system
-    mkdir /data/vendor/fingerprint 0770 system system
-EOMFP
-echo "  odm/bin/hw/mfp-daemon patched + init.mfp-daemon.aidl.rc updated OK"
+# 4) Replace 13T AIDL /odm/bin/hw/mfp-daemon (ABI-incompatible with xaga's HIDL 2.1 fingerprint.fpc_isee.so/goodix.so:
+#    shifted fingerprint_device_t offsets & async msg->type 6/7/8/9 deadlock BiometricScheduler on enumerateEnrollments!)
+#    with xaga's native HIDL 2.1 /vendor/bin/hw/mfp-daemon + libs + init.mfp-daemon.rc + VINTF manifests (works natively on Android 17 via HidlToAidlSensorAdapter!)
+rm -f \
+  "$WO/bin/hw/mfp-daemon" \
+  "$WO/etc/init/init.mfp-daemon.aidl.rc" \
+  "$WO/etc/vintf/manifest/AHBF-V4-service.xml" \
+  "$WO/etc/vintf/manifest/fod-aidl.xml"
+copy_v "bin/hw/mfp-daemon"
+copy_v "etc/init/init.mfp-daemon.rc"
+copy_v "etc/vintf/manifest/AHBF@2.1-service.xml"
+copy_v "etc/vintf/manifest/fod.xml"
+for fplib in \
+  lib64/android.hardware.biometrics.fingerprint@2.1.so \
+  lib64/android.frameworks.sensorservice@1.0.so \
+  lib64/com.fingerprints.extension@3.0.so \
+  lib64/vendor.xiaomi.hardware.fingerprintextension@1.0.so \
+  lib64/vendor.xiaomi.hardware.fx.tunnel@1.0.so \
+  lib64/vendor.xiaomi.hw.touchfeature@1.0.so
+do
+  copy_v "$fplib"
+done
+# Isolate VNDK 31 libstagefright_foundation.so as libstagefright_foundati31.so for xaga mfp-daemon:
+# Android 16 (VNDK 202504) libstagefright_foundation.so grew android::AHandler from 0x60 to 0x98 (adding mLock at +0x60),
+# colliding with FingerprintEngine::mLooper at +0x60 -> FingerprintEngi 96% CPU futex spin & AUTH/CACN messages never delivered!
+SF31="$WV/lib64/libstagefright_foundati31.so"
+cp -a /apex/com.android.vndk.v31/lib64/libstagefright_foundation.so "$SF31"
+chown 0:0 "$SF31" && chmod 0644 "$SF31"
+printf 'libstagefright_foundati31.so' | dd of="$SF31" bs=1 seek=43019 conv=notrunc 2>/dev/null
+printf 'libstagefright_foundati31.so' | dd of="$WV/bin/hw/mfp-daemon" bs=1 seek=18490 conv=notrunc 2>/dev/null
+readelf -d "$SF31" | grep -q '\[libstagefright_foundati31\.so\]' || { echo "ERROR: libstagefright_foundati31.so SONAME patch failed"; exit 1; }
+readelf -d "$WV/bin/hw/mfp-daemon" | grep -q '\[libstagefright_foundati31\.so\]' || { echo "ERROR: mfp-daemon DT_NEEDED patch failed"; exit 1; }
+echo "  transplanted xaga native HIDL 2.1 /vendor/bin/hw/mfp-daemon + 6 HIDL libs + isolated libstagefright_foundati31.so OK"
 
 # 5) sound_trigger.primary.default.so: skip the 2 aristotle /dev/vow ioctls (0x40045612 / 0x40045613)
 #    in stdev_get_properties() whose struct size mismatches xaga mtk_vow.ko and smashes the stack canary,
@@ -752,6 +847,12 @@ persist.vendor.vonr_setting_support=1
 ro.vendor.radio.5g=3
 ro.telephony.default_network=33,33,33,33
 telephony.lteOnCdmaDevice=1
+# Disable 13T HybridIS_V5 TPI (hardcoded M12A lens table crashes on xaga video exit/lens switch)
+vendor.debug.tpi.s.eis.onoff=0
+vendor.debug.tpi.s.his.onoff=0
+# Match 13T MI_STREAMING_SAT_Plugin 22x11 warp grid (default falls back to 200x150 when device != aristotle/XIG04 -> OOB SIGSEGV in handleAlgoOutput)
+vendor.debug.sat.warp.width=22
+vendor.debug.sat.warp.height=11
 EOF
 cp "$VPROP_TMP" "$VPROP"
 chown 0:0 "$VPROP" && chmod 0644 "$VPROP"
@@ -777,10 +878,10 @@ ro.product.board=${sku}
 EOF
   chown 0:0 "$WV/${sku}_build.prop" && chmod 0644 "$WV/${sku}_build.prop"
 }
-write_vsku "xaga"      "22041216C"  "Redmi Note 11T Pro"
-write_vsku "xagapro"   "22041216UC" "Redmi Note 11T Pro+"
-write_vsku "xagain"    "22041216I"  "Redmi K50i"
-write_vsku "xagaproin" "22041216UI" "Redmi K50i Pro"
+write_vsku "xaga"      "22041216C"  "REDMI Note 11T Pro"
+write_vsku "xagapro"   "22041216UC" "REDMI Note 11T Pro+"
+write_vsku "xagain"    "22041216I"  "REDMI K50i"
+write_vsku "xagaproin" "22041216UI" "REDMI K50i Pro"
 
 # ODM build.prop edits (LCD 1080x2460 + xaga identity + Beanpod/xaga params)
 OPROP="$WO/etc/build.prop"
@@ -801,20 +902,77 @@ awk '
   /^ro\.vendor\.display\.type=oled$/ { print "ro.vendor.display.type=lcd"; next }
   /^ro\.vendor\.cabc\.enable=false$/ { print "ro.vendor.cabc.enable=true"; next }
   /^ro\.vendor\.bcbc\.enable=true$/ { print "ro.vendor.bcbc.enable=false"; next }
-  /^ro\.vendor\.localhbm\.enable=true$/ { print "ro.vendor.localhbm.enable=false"; next }
+  /^ro\.vendor\.localhbm\.enable=/ { next }
   /^ro\.vendor\.histogram\.enable=1$/ { print "ro.vendor.histogram.enable=0"; next }
   /^ro\.vendor\.disable_idle_fps\.threshold=837$/ { print "ro.vendor.disable_idle_fps.threshold=400"; next }
   /^ro\.vendor\.idle_fps=60$/ { print "ro.vendor.idle_fps=50"; next }
   /^ro\.vendor\.display\.default_fps=60$/ { print "ro.vendor.display.default_fps=144"; next }
-  /^ro\.vendor\.display\.fod_monitor_default_fps=120$/ { print "ro.vendor.display.fod_monitor_default_fps=144"; next }
+  /^ro\.vendor\.display\.fod_monitor_default_fps=/ { next }
+  /^ro\.vendor\.display\.heartrate_lockfps_support=/ { next }
   /^vendor\.display\.default_resolution=1220,2712$/ { print "vendor.display.default_resolution=1080,2460"; next }
-  /^ro\.vendor\.display\.enable_unlock_insert_black_frame=true$/ { print "ro.vendor.display.enable_unlock_insert_black_frame=false"; next }
+  /^ro\.vendor\.display\.enable_unlock_insert_black_frame=/ { next }
+  /^ro\.vendor\.mtk\.pq\.silky\.brightness\.enable=/ { next }
+  /^ro\.vendor\.display\.dynamic_pu\.enable=/ { next }
+  /^ro\.vendor\.display\.update_gray_by_temperature=/ { next }
+  /^persist\.vendor\.dc_backlight\.enable=/ { next }
   /^ro\.vendor\.display\.max_hdr_luminance=/ { print "ro.vendor.display.max_hdr_luminance=500"; next }
   { print $0 }
 ' "$OPROP" > "$OPROP_TMP"
 grep -q '^ro\.vendor\.display\.max_hdr_luminance=' "$OPROP_TMP" || echo "ro.vendor.display.max_hdr_luminance=500" >> "$OPROP_TMP"
 cp "$OPROP_TMP" "$OPROP"
 chown 0:0 "$OPROP" && chmod 0644 "$OPROP"
+
+# Remove unused 13T aristotle OLED files & leftover silky-brightness/FOD vendor props
+rm -rf \
+  "$WO/etc/disp0/dsi_m12a_36_02_0a_dsc_cmd" \
+  "$WO/etc/dsi_m12a_36_02_0a_dsc_cmd_mi.xml" \
+  "$WO/etc/m12a_36_02_0a_dsc_cmd_cust_silky_brightness.xml" \
+  "$WO/etc/m12a_36_02_0a_dsc_cmd_pq.xml" \
+  "$WV/overlay/FrameworkResOverlay_aristotle.apk"
+
+# Replace 13T FrameworkResOverlay with xaga stock overlay (defines config_biometric_sensors=["0:2:15"]
+# required by Android 17 AuthService to instantiate HIDL 2.1 FingerprintProvider/defaultHIDL, plus xaga LCD/battery power_profile)
+for ov in \
+  overlay/FrameworkResOverlay/FrameworkResOverlay.apk \
+  overlay/XagaProFrameworkResOverlay.apk \
+  overlay/XagaProInFrameworkResOverlay.apk
+do
+  copy_v "$ov"
+  [ -f "$WV/$ov" ] && chown 0:0 "$WV/$ov" && chmod 0644 "$WV/$ov"
+done
+awk '
+  /^persist\.vendor\.sys\.pq\.disp\.ccorr\.silky\.brightness=/ { next }
+  /^ro\.vendor\.pq\.mtk_silky_brigtness_support=/ { next }
+  /^ro\.vendor\.display\.fod_monitor_default_fps=/ { next }
+  /^ro\.vendor\.mtk_aod_support=/ { if (seen_aod++) next }
+  /^ro\.lmk\.kill_heaviest_task=/ { if (seen_lmk++) next }
+  { print $0 }
+' "$WV/build.prop" > "$WORK/tmp/vendor_build.prop.clean"
+cp "$WORK/tmp/vendor_build.prop.clean" "$WV/build.prop"
+chown 0:0 "$WV/build.prop" && chmod 0644 "$WV/build.prop"
+
+# Enable all MTK Codec2 hardware encoders/decoders (c2.mtk.avc/hevc/vp9/av1) + Dolby audio in media_codecs.xml
+# (default 13T media_codecs.xml was a legacy OMX stub missing media_codecs_c2.xml, causing 4K recording to fail on SW c2.android.avc.encoder)
+if [ -s "$WV/etc/media_codecs_c2.xml" ]; then
+  awk '
+    /<Settings>/ {
+      print $0
+      print "        <Setting name=\"max-video-encoder-input-buffers\" value=\"10\" />"
+      next
+    }
+    /<\/MediaCodecs>/ {
+      print "    <Include href=\"media_codecs_dolby_audio.xml\" />"
+      print $0
+      next
+    }
+    { print $0 }
+  ' "$WV/etc/media_codecs_c2.xml" > "$WORK/tmp/media_codecs_merged.xml"
+  cp "$WORK/tmp/media_codecs_merged.xml" "$WV/etc/media_codecs.xml"
+  cp "$WORK/tmp/media_codecs_merged.xml" "$WV/etc/media_codecs_system_default.xml"
+  chown 0:0 "$WV/etc/media_codecs.xml" "$WV/etc/media_codecs_system_default.xml"
+  chmod 0644 "$WV/etc/media_codecs.xml" "$WV/etc/media_codecs_system_default.xml"
+  echo "  merged media_codecs_c2.xml + dolby into media_codecs.xml OK"
+fi
 
 rm -f "$WO/etc/aristotle_build.prop"
 write_osku() {
@@ -842,8 +1000,8 @@ EOF
 }
 write_osku "xaga"      "22041216C"  "REDMI Note 11T Pro"
 write_osku "xagapro"   "22041216UC" "REDMI Note 11T Pro+"
-write_osku "xagain"    "22041216I"  "Redmi K50i"
-write_osku "xagaproin" "22041216UI" "Redmi K50i Pro"
+write_osku "xagain"    "22041216I"  "REDMI K50i"
+write_osku "xagaproin" "22041216UI" "REDMI K50i Pro"
 
 # USB Gadget AIDL HAL: run as root (matching stock xaga vendor.usb-hal-1-2) and grant os_desc access
 # so MTP FunctionFS (/dev/usb-ffs/mtp/ep1..3) & configfs os_desc/b.1 work cleanly without hanging
@@ -953,6 +1111,11 @@ ro.vendor.bt.platform u:object_r:vendor_mtk_default_prop:s0
 ro.vendor.fm.platform u:object_r:vendor_mtk_default_prop:s0
 ro.vendor.gps.chrdev u:object_r:vendor_mtk_default_prop:s0
 ro.vendor.wlan.standalone.log u:object_r:vendor_mtk_default_prop:s0
+# Allow vendor_init to set HybridIS_V5 disable & SAT warp grid props (vendor_mtk_camera_prop allows vendor_init set + mtk_hal_camera read)
+vendor.debug.tpi.s.eis.onoff u:object_r:vendor_mtk_camera_prop:s0
+vendor.debug.tpi.s.his.onoff u:object_r:vendor_mtk_camera_prop:s0
+vendor.debug.sat.warp.width u:object_r:vendor_mtk_camera_prop:s0
+vendor.debug.sat.warp.height u:object_r:vendor_mtk_camera_prop:s0
 EOF
 
 # Append missing iSEE hwservice_contexts (skip any already present)
@@ -961,7 +1124,8 @@ EOF
 for line in \
   "vendor.xiaomi.hardware.mfidoca::IFidoService u:object_r:hal_mfidoca_hwservice:s0" \
   "vendor.xiaomi.hardware.mlipay::IMlipayService u:object_r:hal_mlipay_hwservice:s0" \
-  "vendor.xiaomi.hardware.mtdservice::IMTService u:object_r:hal_mtdservice_hwservice:s0"
+  "vendor.xiaomi.hardware.mtdservice::IMTService u:object_r:hal_mtdservice_hwservice:s0" \
+  "vendor.xiaomi.hardware.dtool::IDtool u:object_r:vendor_hal_fingerprint_hwservice_xiaomi:s0"
 do
   stype=$(echo "$line" | sed 's/.*u:object_r:\([^:]*\):s0/\1/')
   if grep -q "(type $stype)" "$WV/etc/selinux/vendor_sepolicy.cil"; then
@@ -1028,6 +1192,10 @@ cat >> "$WV/etc/selinux/vendor_sepolicy.cil" << 'EOF'
 (typeattributeset hal_aidlbgservice (mtk_hal_camera))
 (typeattributeset hal_aidlbgservice_server (mtk_hal_camera))
 (typeattributeset hal_misys_vendor_client (priv_app_202504))
+(typeattributeset hal_mtk_isphal_client (priv_app_202504))
+(typeattributeset hal_mtk_bgs_client (priv_app_202504))
+(typeattributeset hal_mtk_postproc_client (priv_app_202504))
+(typeattributeset hal_mtk_power_client (priv_app_202504))
 EOF
 
 # Offline secilc compilation check against warhol Android 17 policy
@@ -1083,7 +1251,14 @@ for b in \
   "$WV/bin/mlipayd_isee@1.1" \
   "$WV/bin/mtd_isee@1.3" \
   "$WO/bin/mrmd_isee" \
-  "$WO/bin/hw/mfp-daemon" \
+  "$WV/bin/hw/mfp-daemon" \
+  "$WV/lib64/libstagefright_foundati31.so" \
+  "$WV/lib64/android.hardware.biometrics.fingerprint@2.1.so" \
+  "$WV/lib64/android.frameworks.sensorservice@1.0.so" \
+  "$WV/lib64/com.fingerprints.extension@3.0.so" \
+  "$WV/lib64/vendor.xiaomi.hardware.fingerprintextension@1.0.so" \
+  "$WV/lib64/vendor.xiaomi.hardware.fx.tunnel@1.0.so" \
+  "$WV/lib64/vendor.xiaomi.hw.touchfeature@1.0.so" \
   "$WV/lib64/libkeymint.so" \
   "$WV/lib64/libTEECommon.so" \
   "$WV/lib64/hw/gatekeeper.beanpod.so" \

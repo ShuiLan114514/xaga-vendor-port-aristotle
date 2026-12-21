@@ -26,40 +26,42 @@
 ## 核心改动与适配内容
 
 ### 1. Vendor / ODM 重构 (`aristotle` → `xaga`)
-- **4-SKU 设备身份适配**：支持 `xaga` / `xagapro` / `xagain` / `xagaproin`，`ro.vendor.api_level=202504`。
+- **4-SKU 设备身份适配**：支持 `xaga` / `xagapro` / `xagain` / `xagaproin`（含 `REDMI Note 11T Pro` / `REDMI Note 11T Pro+` / `REDMI K50i` / `REDMI K50i Pro` `marketname`），`ro.vendor.api_level=202504`，清理冗余 `aristotle` OLED/FOD 文件与属性。
 - **Beanpod / Microtrust iSEE TEE 替换**：将 13T 的 MiTEE 整体替换为 xaga 原生 Beanpod iSEE TEE（22 个 TA、KeyMint 1.0、Gatekeeper 1.0、Widevine 1.4、Soter 1.0、THH 2.0、`fidoca_isee`、`mlipayd_isee@1.1`、`mtd_isee@1.3`、`mrmd_isee`）。
-- **侧边指纹**：适配 FPC1022（AIDL V4 `mfp-daemon` 补丁 + `fingerprint.fpc_isee.so`）。
+- **侧边指纹（FPC1022 / Goodix）**：
+  - 移除与 `fingerprint.fpc_isee.so` 虚表偏移不兼容的 13T AIDL `mfp-daemon`，移植 xaga 原厂 HIDL 2.1 `/vendor/bin/hw/mfp-daemon` 及依赖库与 VINTF manifest；
+  - 隔离移植 VNDK 31 `libstagefright_foundation.so` 为 `/vendor/lib64/libstagefright_foundati31.so`（仅由 `mfp-daemon` 链接），解决 Android 16 `android::AHandler` 结构体扩容（`0x60 → 0x98`）与 `FingerprintEngine::mLooper` 冲突导致的 96% CPU 死循环和认证/取消消息阻塞；
+  - 替换为 xaga 原厂 `FrameworkResOverlay.apk`（及 `XagaPro*` 电池配置），提供 `config_biometric_sensors = 0:2:15` 及 xaga LCD/电池配置。
 - **显示 / 音频 / 震动 / 通信 / 充电**：
   - LCD 显示（关闭 AFBC、13T schema `dsi_l16_*_mi.xml` + `CcorrBaseCoef=2048` + 28 组 TAB 分隔 `miLut_0..27.txt`、`pq_aidl` 补丁）；
   - NXP TFA9874 SmartPA 音频栈 + `sound_trigger.primary.default.so` 修复；
   - AW8697 马达接入 `IVibrator/default` + Haptic 2.0；
   - NXP SN110T NFC、`conninfra_loader`、xaga 原厂 `batterysecret`（67W 快充；`xagapro` 120W 需替换为 `xagapro` 原厂 `batterysecret`）。
-- **USB Gadget / MTP & 互传**：修复 USB Gadget AIDL HAL 权限与 `configfs`/`functionfs` SELinux 规则。
-- **相机 SELinux & 依赖库**：为 MiAlgoEngine / 相机插件传递依赖库补齐 `same_process_hal_file` 标签及 `cameraserver` / `platform_app` SELinux 规则。
+- **USB Gadget / MTP & 互传**：修复 USB Gadget AIDL HAL 权限与 `configfs`/`functionfs` SELinux 规则，修复 `p2p_supplicant_overlay.conf`（`p2p_no_group_iface=1`）。
+- **相机与硬件视频编解码（MT6895 ISP7 + Codec2）**：
+  - 补齐 MiAlgoEngine / 相机插件 `same_process_hal_file` 标签及 `cameraserver` / `priv_app` / `platform_app` SELinux 规则；
+  - 修复 `libwa_sat.so` linker namespace（`/system` → `/vendor`）、`libcameracustom.so` 录像单 RAW 模式（`custom5`）、`libmtkcam_thirdparty.customer.so` SAT 镜头数限制（排除 2MP 微距避免 2x 偏色及 1080P30 卡顿）、`libmtkcam_hal_core_featurepolicy.so` 4K/1080P 切换 `mcnrConfig.dsNum` 崩溃；
+  - 启用 `media_codecs_c2.xml` + Dolby 音频，并在 `ueventd.rc` / `init.mt6895.rc` 仅向 `media:system` 开放 `/dev/video0..3`（同时移除 `media.c2` 的 `camera` 组），完整恢复全部 20 个 `c2.mtk.*` 硬件编解码器且规避 `/dev/video78`（`dpe-vid`）内核告警卡死。
 
 ### 2. 7.3 ACK 内核双 ABI 模块补丁 (`patches/xaga_73_hyperos4_modules.patch`)
 全部采用**双 ABI 兼容设计**（不破坏 xaga 原生系统，同时支持 13T 新版 Vendor）：
 - `mediatek-drm.ko`：CCORR 13-bit 与 PQ 代理兼容；
 - `hf_manager.ko` / `audio_ipi.ko` / `i2c-mt65xx.ko` / `mali_kbase_mt6895.ko` / `wlan_drv_gen4m_6895.ko`：传感器、音频、GPU、Wi-Fi P2P/互传兼容修复；
+- `nvt36672c.ko`：修复 ESD 恢复流程中 `g_esd_ctx` 空指针解引用；
 - `imgsensor.ko`：双 ABI 兼容修复 13T HAL 与 7.3 内核 `pclk = 0` 黑屏问题；
 - `mtk_hcp.ko`：修复 `camerahalserver` 重启后 `Sequence mismatch` 死锁；
 - `mtk_imgsys_v4l2.ko`：映射 13T MFNR `group_id >= 10`（消除 `imgsys_13t_drop`）；
-- `mtk-cam-isp.ko`：13T camsys resource v2 结构体兼容；
-- `apusys.ko`：双 ABI 适配 13T `APU_MDW_IOCTL_MEM`（48B）与 `APU_MDW_IOCTL_CMD`（240B / 96B subcmd / 44B exec_info），解决 `memAlloc fail(Bad address)` 与 `libneuron_adapter_mgvi.so` 闪退。
+- `mtk-cam-isp.ko`：13T camsys resource v2 结构体与格式枚举双 ABI 兼容；
+- `apusys.ko`：双 ABI 适配 13T `APU_MDW_IOCTL_MEM`（48B）、`APU_MDW_IOCTL_CMD`（240B / 96B subcmd / 44B exec_info）与 RV 固件回调长度，解决 `memAlloc fail` / `-121` / `libneuron_adapter_mgvi.so` 闪退。
 
 ---
 
-## 当前进度（截至 v20）
+## 当前进度（截至 v34）
 
 ### 已验证正常
-- [x] 系统稳定开机、桌面与基础硬件（显示、触控、Wi-Fi、音频、震动、指纹、充电、Beanpod TEE）
-- [x] USB MTP 文件传输
-- [x] 小米互传（Wi-Fi P2P 不再崩溃重启）
-- [x] 相机主摄预览（已修复 `pclk = 0` 黑屏、`mtk_hcp` 重启死锁、`apusys` `memAlloc` 失败导致的 `libneuron_adapter_mgvi.so` 闪退，拍照预览可稳定运行）
-
-### 已定位待修复（下一阶段 v21）
-- [ ] **录像预览卡死（`camsys_raw_compose failed`）**：录像模式下 `yuvo-1` 启用 `UFBC_YUV_P010`（`MTKCAM_IPI_IMG_FMT = 64`），13T `libccd.so` (`raw_branch`) 误判为 RGB 格式报错 `For RGB format, yuvo_r2 should not be enabled`。待拉取 `libccd.so` 核对枚举偏移并在 `mtk-cam-isp.ko` 做双 ABI 映射。
-- [ ] **退出录像时 `camerahalserver` 闪退（`HybridIS_V5`）**：13T `HybridIS_Plugin` 硬编码机型码 `"M12A"` 匹配 xaga 镜头失败，析构时在 `libHISCppAlgos.so` 触发 `SIGSEGV`；已在反汇编中确认 `vendor.debug.tpi.s.eis.onoff=0` 可干净跳过。
-- [ ] **APU RV 指令返回 `-121`（`-EREMOTEIO`）及 MVPU 校验失败**：`apusys/midware/2.0/rv/mdw_rv_cmd.c` 计算 `rc->cb` 长度时需使用 xaga 固件期望的 `32 + N * 32` 字节而非 13T 的 `32 + N * 44`；另需核对 `[MVPU][Sec] copy sec_chk_addr fail` 对应的结构体偏移。
-- [ ] **拍照后 MFNR 处理闭环验证**：待 v21 修复 APU `-121` 后实测拍照保存与相册查看。
-- [ ] **多摄逻辑映射优化**：排查 `wide camera is lost` / 5x 变焦档位相关配置。
+- [x] 系统稳定开机、桌面与基础硬件（LCD 显示、触控、Wi-Fi、蓝牙、音频、震动、67W 快充、NFC）
+- [x] Beanpod iSEE TEE 全套（`teei_daemon`、RPMB、Google Keybox、KeyMint 1.0、Gatekeeper 1.0、Widevine L1、Soter、IFAA、Mlipay、FIDO、MTD、MRM）
+- [x] 侧边指纹录入、息屏/亮屏指纹解锁与锁屏密码设置（`FingerprintProvider/defaultHIDL`，`FingerprintEngi` 0% 静默休眠）
+- [x] USB MTP 文件传输与小米互传（Wi-Fi P2P）
+- [x] 相机完整闭环：拍照预览、MFNR 成片保存、0.6x/1x/2x+ 变焦、1080P/4K 硬件编解码录像保存与 4K ↔ 1080P 清晰度切换、REDMI 机型名称水印
+- [x] 全部 20 个 `c2.mtk.*` 硬件视频编解码器 + Dolby 音频注册正常
