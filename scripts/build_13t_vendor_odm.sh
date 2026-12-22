@@ -381,6 +381,11 @@ copy_v "etc/dolby_vision.cfg"
 copy_v "etc/cust_color.xml"
 copy_v "etc/cust_color_36.xml"
 copy_v "etc/cust_color_42.xml"
+# pq_aidl-service opens /vendor/etc/cust_color.xml; promote xaga panel-36 full 18-index table (Index_3 u4SatGain=53)
+if [ -f "$WV/etc/cust_color_36.xml" ]; then
+  cp -f "$WV/etc/cust_color_36.xml" "$WV/etc/cust_color.xml"
+  chown 0:0 "$WV/etc/cust_color.xml" && chmod 0644 "$WV/etc/cust_color.xml"
+fi
 if [ -f "$WO/etc/dsi_m12a_36_02_0a_dsc_cmd_mi.xml" ]; then
   for mixml in dsi_l16_36_02_0b_dsc_vdo_mi.xml dsi_l16_42_02_0a_dsc_vdo_mi.xml; do
     cp -f "$WO/etc/dsi_m12a_36_02_0a_dsc_cmd_mi.xml" "$WO/etc/$mixml"
@@ -412,13 +417,15 @@ for panel in dsi_l16_36_02_0b_dsc_vdo dsi_l16_42_02_0a_dsc_vdo; do
       cp -f "$WO/etc/disp0/$panel/miLut_${idx}_${sfx}.txt" "$WO/etc/disp0/$panel/miLut_${idx}.txt"
     fi
   done
-  # Extend LUTs to 28 (0..27) + cct_pcc.txt from 13T m12a for Aristotle MIDSPP/displayfeature
+  # Extend LUTs to 28 (0..27) + cct_pcc.txt:
+  # Map 13T default Vivid slots (miLut_24/25, plus 21..23/26..27) to xaga's native LCD Vivid LUT (miLut_3_{36,42}.txt)
+  # instead of 13T OLED m12a LUTs (which desaturate & green-tint xaga's LCD in default "Vivid" mode!)
   M12A_DIR="$WO/etc/disp0/dsi_m12a_36_02_0a_dsc_cmd"
   if [ -d "$M12A_DIR" ]; then
-    for fn in cct_pcc.txt miLut_21.txt miLut_22.txt miLut_23.txt miLut_24.txt miLut_25.txt miLut_26.txt; do
-      [ -f "$M12A_DIR/$fn" ] && cp -f "$M12A_DIR/$fn" "$WO/etc/disp0/$panel/$fn"
+    [ -f "$M12A_DIR/cct_pcc.txt" ] && cp -f "$M12A_DIR/cct_pcc.txt" "$WO/etc/disp0/$panel/cct_pcc.txt"
+    for idx in 21 22 23 24 25 26 27; do
+      cp -f "$WO/etc/disp0/$panel/miLut_3.txt" "$WO/etc/disp0/$panel/miLut_${idx}.txt"
     done
-    [ -f "$WO/etc/disp0/$panel/miLut_26.txt" ] && [ ! -f "$WO/etc/disp0/$panel/miLut_27.txt" ] && cp -f "$WO/etc/disp0/$panel/miLut_26.txt" "$WO/etc/disp0/$panel/miLut_27.txt"
     printf '28\n' > "$WO/etc/disp0/$panel/miLutInfo.txt"
   fi
   # Sanity verify all 28 miLut_0..27.txt exist, are non-empty, and use TAB delimiters (required by 13T libeyecare.so strtok("\t")!)
@@ -431,13 +438,44 @@ for panel in dsi_l16_36_02_0b_dsc_vdo dsi_l16_42_02_0a_dsc_vdo; do
   chmod 0755 "$WO/etc/disp0/$panel"
   chmod 0644 "$WO/etc/disp0/$panel/"*.txt 2>/dev/null || true
 done
-# Provide xaga panel PQ XMLs from 13T m12a PQ XML for pq_aidl-service
+# Provide xaga panel PQ XMLs from 13T m12a PQ XML for pq_aidl-service,
+# cleaning 13T AMOLED tone/luma blowout in Mode 0 (boot default) and Mode 7/9 (sRGB/P3)
+# by copying verbatim checksum-valid Feature blocks from Mode 10 (Vivid) and Mode 14 (Original).
 if [ -f "$WO/etc/m12a_36_02_0a_dsc_cmd_pq.xml" ]; then
+  PQ_CLEAN="$TMP/l16_pq_clean.xml"
+  awk '
+    FNR == NR {
+      if ($0 ~ /<Mode ModeID="/) { match($0, /ModeID="[0-9]+"/); cur = substr($0, RSTART+8, RLENGTH-9) }
+      if (cur == "10" && $0 ~ /Type="Normal"/ && $0 ~ /FeatureID="0x(0100|2500|2520|2800)"/) {
+        match($0, /FeatureID="0x[0-9a-fA-F]+"/); fid = substr($0, RSTART+11, RLENGTH-12); m10[fid] = $0
+      }
+      if (cur == "14" && $0 ~ /Type="Normal"/ && $0 ~ /FeatureID="0x(2500|2520|2800)"/) {
+        match($0, /FeatureID="0x[0-9a-fA-F]+"/); fid = substr($0, RSTART+11, RLENGTH-12); m14[fid] = $0
+      }
+      next
+    }
+    {
+      if ($0 ~ /<Mode ModeID="/) { match($0, /ModeID="[0-9]+"/); cur = substr($0, RSTART+8, RLENGTH-9) }
+      if (cur == "0" && $0 ~ /Type="Normal"/ && $0 ~ /FeatureID="0x(0100|2500|2520|2800)"/) {
+        match($0, /FeatureID="0x[0-9a-fA-F]+"/); fid = substr($0, RSTART+11, RLENGTH-12)
+        if (fid in m10) { print m10[fid]; next }
+      }
+      if ((cur == "7" || cur == "9") && $0 ~ /Type="Normal"/) {
+        if ($0 ~ /FeatureID="0x0100"/ && ("0x0100" in m10)) { print m10["0x0100"]; next }
+        if ($0 ~ /FeatureID="0x(2500|2520|2800)"/) {
+          match($0, /FeatureID="0x[0-9a-fA-F]+"/); fid = substr($0, RSTART+11, RLENGTH-12)
+          if (fid in m14) { print m14[fid]; next }
+        }
+      }
+      print
+    }
+  ' "$WO/etc/m12a_36_02_0a_dsc_cmd_pq.xml" "$WO/etc/m12a_36_02_0a_dsc_cmd_pq.xml" > "$PQ_CLEAN"
   for pqxml in l16_36_02_0b_dsc_vdo_pq.xml l16_42_02_0a_dsc_vdo_pq.xml; do
-    cp -f "$WO/etc/m12a_36_02_0a_dsc_cmd_pq.xml" "$WO/etc/$pqxml"
+    cp -f "$PQ_CLEAN" "$WO/etc/$pqxml"
     chown 0:0 "$WO/etc/$pqxml"
     chmod 0644 "$WO/etc/$pqxml"
   done
+  rm -f "$PQ_CLEAN"
 fi
 # Persist 5G NR SA VoNR IMS registration
 cat > "$WV/etc/init/init.xaga_vonr.rc" << 'EOVONR'
@@ -570,16 +608,20 @@ done
 # Binary patches (verified byte-exact against 13T OS3.0.302.0.WMFMIXM binaries)
 echo "--- Applying verified binary patches (HWC, Camera ioctls, Vibrator /default, mfp-daemon) ---"
 # 1) hwcomposer.mtk_common.so: DrmHrt::isEnabled (0x1691A0), enableHWVSync (0x17C9C0), kickIdle (0x17E130) -> mov w0,#0; ret
+#    plus DrmDevice::getSupportedColorMode (0x17D0C4 / 1560772): ldr w0,[x0,#0x534] -> mov w0,#9 (ColorMode::DISPLAY_P3)
+#    so SurfaceFlinger enables wideColorGamut=true (NATIVE/SRGB/DISPLAY_P3) and dispatches RenderIntent 0x100/0x101/0x102 to PQService.
 HWC_SO="$WV/lib64/hw/hwcomposer.mtk_common.so"
 for off in 1479072 1558976 1564976; do
   printf '\x00\x00\x80\x52\xc0\x03\x5f\xd6' | dd of="$HWC_SO" bs=1 seek="$off" conv=notrunc 2>/dev/null
 done
+printf '\x20\x01\x80\x52' | dd of="$HWC_SO" bs=1 seek=1560772 conv=notrunc 2>/dev/null
 # Verify HWC patches
 for off in 1479072 1558976 1564976; do
   got=$(od -An -tx1 -j "$off" -N 8 "$HWC_SO" | tr -d ' \n')
   [ "$got" = "00008052c0035fd6" ] || { echo "ERROR: HWC patch verify failed at $off (got $got)"; exit 1; }
 done
-echo "  HWC 3x8B patches verified OK"
+[ "$(od -An -tx1 -j 1560772 -N 4 "$HWC_SO" | tr -d ' \n')" = "20018052" ] || { echo "ERROR: HWC WCG patch verify failed"; exit 1; }
+echo "  HWC 3x8B + 1x4B WCG patches verified OK"
 
 # 2) libcam.halsensor.so: VIDIOC_MTK_G_SENSOR_INFO (92B->88B), G_PCLK_BY_SCENARIO (16B->8B), G_PCLK (8B->4B)
 CAM_SO="$WV/lib64/mt6895/libcam.halsensor.so"
@@ -748,13 +790,18 @@ printf '\x00\x00\x80\x52' | dd of="$ST_SO" bs=1 seek=69380 conv=notrunc 2>/dev/n
 echo "  sound_trigger.primary.default.so 2x4B /dev/vow ioctl patches verified OK"
 
 # 6) vendor.mediatek.hardware.pq_aidl-impl.so @ 0x808f8 (526584): replace zero-sleep PQ_VIRTUAL_GET_IRQ
-#    (0x000aed1d) busy-wait call in PQService::threadLoop() with usleep(500000) so PQ_73 does not
-#    burn 100% CPU and fill 7.9GB /data with setRefreshDisplay log spam!
+#    (0x000aed1d) busy-wait call in PQService::threadLoop() with usleep(10000) (10ms / 100Hz):
+#    prevents 100% CPU busy-spin while keeping 15-step C3D LUT (~0.15s) & 60-step EyeCare/CCORR (~0.6s) fast & smooth!
 PQ_SO="$WV/lib64/hw/mt6895/vendor.mediatek.hardware.pq_aidl-impl.so"
-[ "$(od -An -tx1 -j 526584 -N 12 "$PQ_SO" | tr -d ' \n')" = "e5031faae6031f2ac8ea0194" ] || { echo "ERROR: pq_aidl-impl signature mismatch"; exit 1; }
-printf '\x00\x24\x94\x52\xe0\x00\xa0\x72\xe8\xeb\x01\x94' | dd of="$PQ_SO" bs=1 seek=526584 conv=notrunc 2>/dev/null
-[ "$(od -An -tx1 -j 526584 -N 12 "$PQ_SO" | tr -d ' \n')" = "00249452e000a072e8eb0194" ] || { echo "ERROR: pq_aidl-impl patch verify failed"; exit 1; }
-echo "  vendor.mediatek.hardware.pq_aidl-impl.so PQ_73 usleep(500ms) patch verified OK"
+got_pq=$(od -An -tx1 -j 526584 -N 12 "$PQ_SO" | tr -d ' \n')
+if [ "$got_pq" = "e5031faae6031f2ac8ea0194" ] || [ "$got_pq" = "00249452e000a072e8eb0194" ] || [ "$got_pq" = "00e284521f2003d5e8eb0194" ]; then
+  printf '\x00\xe2\x84\x52\x1f\x20\x03\xd5\xe8\xeb\x01\x94' | dd of="$PQ_SO" bs=1 seek=526584 conv=notrunc 2>/dev/null
+  [ "$(od -An -tx1 -j 526584 -N 12 "$PQ_SO" | tr -d ' \n')" = "00e284521f2003d5e8eb0194" ] || { echo "ERROR: pq_aidl-impl patch verify failed"; exit 1; }
+  echo "  vendor.mediatek.hardware.pq_aidl-impl.so PQ_73 usleep(10ms) patch verified OK"
+else
+  echo "ERROR: pq_aidl-impl signature mismatch ($got_pq)"
+  exit 1
+fi
 
 # Remove 13T Goodix AMOLED touch firmware from odm/firmware
 rm -rf "$WO/firmware/goodix_cfg_group_aristotle.bin" "$WO/firmware/goodix_firmware_aristotle.bin" "$WO/firmware/goodix_test_limits_255.csv"

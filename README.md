@@ -32,8 +32,10 @@
   - 移除与 `fingerprint.fpc_isee.so` 虚表偏移不兼容的 13T AIDL `mfp-daemon`，移植 xaga 原厂 HIDL 2.1 `/vendor/bin/hw/mfp-daemon` 及依赖库与 VINTF manifest；
   - 隔离移植 VNDK 31 `libstagefright_foundation.so` 为 `/vendor/lib64/libstagefright_foundati31.so`（仅由 `mfp-daemon` 链接），解决 Android 16 `android::AHandler` 结构体扩容（`0x60 → 0x98`）与 `FingerprintEngine::mLooper` 冲突导致的 96% CPU 死循环和认证/取消消息阻塞；
   - 替换为 xaga 原厂 `FrameworkResOverlay.apk`（及 `XagaPro*` 电池配置），提供 `config_biometric_sensors = 0:2:15` 及 xaga LCD/电池配置。
-- **显示 / 音频 / 震动 / 通信 / 充电**：
-  - LCD 显示（关闭 AFBC、13T schema `dsi_l16_*_mi.xml` + `CcorrBaseCoef=2048` + 28 组 TAB 分隔 `miLut_0..27.txt`、`pq_aidl` 补丁）；
+- **显示 / 色彩管理 / 音频 / 震动 / 通信 / 充电**：
+  - LCD 显示与小米色彩管理（关闭 AFBC、13T schema `dsi_l16_*_mi.xml` + `CcorrBaseCoef=2048` + 28 组 TAB 分隔 `miLut_0..27.txt`，并将默认生动槽位 `miLut_21..27.txt` 映射为 xaga 原厂 LCD `miLut_3_{36,42}.txt`）；
+  - `pq_aidl-impl.so` `PQ_73` 轮询步进优化为 `usleep(10ms)`（C3D 15 步切换由 7.6s 降至 0.20s，护眼/色温 60 步由 30s 降至 ~0.7s，空闲 CPU 0%）；
+  - `hwcomposer.mtk_common.so` 补丁 `DrmDevice::getSupportedColorMode` 返回 `ColorMode::DISPLAY_P3 (9)`，恢复 `wideColorGamut=true` 与 SurfaceFlinger → `PQService::onColorModeChanged` `RenderIntent` 切换（专业原色 `modeId=15` / 生动 `modeId=10` / 鲜艳 `modeId=12`），同步清理 `l16_*_pq.xml` 中 13T OLED 过曝曲线并接入 xaga `cust_color_36.xml`；
   - NXP TFA9874 SmartPA 音频栈 + `sound_trigger.primary.default.so` 修复；
   - AW8697 马达接入 `IVibrator/default` + Haptic 2.0；
   - NXP SN110T NFC、`conninfra_loader`、xaga 原厂 `batterysecret`（67W 快充；`xagapro` 120W 需替换为 `xagapro` 原厂 `batterysecret`）。
@@ -56,10 +58,11 @@
 
 ---
 
-## 当前进度（截至 v34）
+## 当前进度（截至 v36）
 
 ### 已验证正常
 - [x] 系统稳定开机、桌面与基础硬件（LCD 显示、触控、Wi-Fi、蓝牙、音频、震动、67W 快充、NFC）
+- [x] 屏幕色彩与广色域管理（`wideColorGamut=true`，专业原色 / 生动 / 鲜艳小米官方调教、护眼模式、色温调节均正常且 0.2s 丝滑切换）
 - [x] Beanpod iSEE TEE 全套（`teei_daemon`、RPMB、Google Keybox、KeyMint 1.0、Gatekeeper 1.0、Widevine L1、Soter、IFAA、Mlipay、FIDO、MTD、MRM）
 - [x] 侧边指纹录入、息屏/亮屏指纹解锁与锁屏密码设置（`FingerprintProvider/defaultHIDL`，`FingerprintEngi` 0% 静默休眠）
 - [x] USB MTP 文件传输与小米互传（Wi-Fi P2P）
