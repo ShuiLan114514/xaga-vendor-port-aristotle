@@ -331,10 +331,24 @@ for f in /vendor/firmware/novatek_* /vendor/firmware/NT36xxx_*; do
   [ -e "$f" ] && cp -a "$f" "$WV/firmware/"
 done
 
-# AW8697 haptics firmware & all *_RTP.bin waveforms
-for f in /vendor/firmware/aw8697_* /vendor/firmware/*_RTP.bin /vendor/firmware/*_Rtp.bin; do
+# AW8697 haptics firmware, xaga 0809 RichTap core & all *_RTP.bin waveforms into vib_170/
+for f in /vendor/firmware/aw8697_*; do
   [ -e "$f" ] && cp -a "$f" "$WV/firmware/"
 done
+mkdir -p "$WV/firmware/vib_170"
+for f in /vendor/firmware/*_RTP.bin /vendor/firmware/*_Rtp.bin; do
+  [ -e "$f" ] || continue
+  bn=$(basename "$f")
+  # 13T vibratorfeature.service regex matches case-sensitive "_RTP.bin" inside /vendor/firmware/vib_170/
+  bn_norm="${bn%_Rtp.bin}"
+  [ "$bn_norm" != "$bn" ] && bn="${bn_norm}_RTP.bin"
+  cp -a "$f" "$WV/firmware/vib_170/$bn"
+done
+rm -f "$WV/firmware/haptic_config.bin"
+if [ -f /vendor/lib64/libaachaptics.so ]; then
+  cp -a /vendor/lib64/libaachaptics.so "$WO/lib64/libaachaptics.so"
+  chown 0:0 "$WO/lib64/libaachaptics.so" && chmod 0644 "$WO/lib64/libaachaptics.so"
+fi
 
 # TFA98xx audio SmartPA firmware
 for f in /vendor/firmware/tfa98xx.cnt /vendor/firmware/mono.cnt; do
@@ -607,21 +621,22 @@ done
 
 # Binary patches (verified byte-exact against 13T OS3.0.302.0.WMFMIXM binaries)
 echo "--- Applying verified binary patches (HWC, Camera ioctls, Vibrator /default, mfp-daemon) ---"
-# 1) hwcomposer.mtk_common.so: DrmHrt::isEnabled (0x1691A0), enableHWVSync (0x17C9C0), kickIdle (0x17E130) -> mov w0,#0; ret
+# 1) hwcomposer.mtk_common.so: enableHWVSync (0x17C9C0), kickIdle (0x17E130) -> mov w0,#0; ret
+#    (DrmHrt::isEnabled @ 0x1691A0 is kept ENABLED because mediatek-drm.ko implements 384B/72B DRM_IOCTL_MTK_LAYERING_RULE_V2)
 #    plus DrmDevice::getSupportedColorMode (0x17D0C4 / 1560772): ldr w0,[x0,#0x534] -> mov w0,#9 (ColorMode::DISPLAY_P3)
 #    so SurfaceFlinger enables wideColorGamut=true (NATIVE/SRGB/DISPLAY_P3) and dispatches RenderIntent 0x100/0x101/0x102 to PQService.
 HWC_SO="$WV/lib64/hw/hwcomposer.mtk_common.so"
-for off in 1479072 1558976 1564976; do
+for off in 1558976 1564976; do
   printf '\x00\x00\x80\x52\xc0\x03\x5f\xd6' | dd of="$HWC_SO" bs=1 seek="$off" conv=notrunc 2>/dev/null
 done
 printf '\x20\x01\x80\x52' | dd of="$HWC_SO" bs=1 seek=1560772 conv=notrunc 2>/dev/null
 # Verify HWC patches
-for off in 1479072 1558976 1564976; do
+for off in 1558976 1564976; do
   got=$(od -An -tx1 -j "$off" -N 8 "$HWC_SO" | tr -d ' \n')
   [ "$got" = "00008052c0035fd6" ] || { echo "ERROR: HWC patch verify failed at $off (got $got)"; exit 1; }
 done
 [ "$(od -An -tx1 -j 1560772 -N 4 "$HWC_SO" | tr -d ' \n')" = "20018052" ] || { echo "ERROR: HWC WCG patch verify failed"; exit 1; }
-echo "  HWC 3x8B + 1x4B WCG patches verified OK"
+echo "  HWC 2x8B + 1x4B WCG patches verified OK (DrmHrt::isEnabled kept enabled)"
 
 # 2) libcam.halsensor.so: VIDIOC_MTK_G_SENSOR_INFO (92B->88B), G_PCLK_BY_SCENARIO (16B->8B), G_PCLK (8B->4B)
 CAM_SO="$WV/lib64/mt6895/libcam.halsensor.so"
@@ -887,8 +902,7 @@ debug.mediatek.appgamepq_compress=0
 vendor.debug.hwc.disp_support_decompress=0
 vendor.debug.hwc.mdp_support_compress=0
 vendor.debug.hwc.mdp_support_decompress=0
-# Haptic 2.0 & IMS/VoNR
-sys.haptic.version=2.0
+# IMS/VoNR (keep xaga stock Haptic 1.0 default — do NOT set sys.haptic.version=2.0 without 201..217 waveforms)
 persist.vendor.mtk.vonr.enable=1
 persist.vendor.vonr_setting_support=1
 ro.vendor.radio.5g=3
@@ -963,6 +977,12 @@ awk '
   /^ro\.vendor\.display\.update_gray_by_temperature=/ { next }
   /^persist\.vendor\.dc_backlight\.enable=/ { next }
   /^ro\.vendor\.display\.max_hdr_luminance=/ { print "ro.vendor.display.max_hdr_luminance=500"; next }
+  /^sys\.haptic\.hold=4,2$/ { print "sys.haptic.hold=4,0"; next }
+  # Scroll-edge bounce: xaga RAM wave 8 (effect 7, 7ms) is imperceptible -> use wave 2 (effect 1, 18.5ms) at full strength
+  /^sys\.haptic\.scroll\.edge=/ { print "sys.haptic.scroll.edge=1,2"; next }
+  /^ro\.odm\.mm\.vibrator\.si_sys_path=/ { next }
+  /^ro\.odm\.mm\.vibrator\.aac_sys_path=/ { next }
+  /^ro\.odm\.mm\.vibrator\.device_type=ff$/ { if (seen_vib_devtype++) next }
   { print $0 }
 ' "$OPROP" > "$OPROP_TMP"
 grep -q '^ro\.vendor\.display\.max_hdr_luminance=' "$OPROP_TMP" || echo "ro.vendor.display.max_hdr_luminance=500" >> "$OPROP_TMP"

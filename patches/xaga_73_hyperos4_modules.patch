@@ -3610,9 +3610,425 @@ diff --git a/drivers/media/platform/mtk-isp/camsys/isp7_1/cam/mtk_cam.c b/driver
 @@ -1395,7 +1395,7 @@
  		} else {
  			NVT_ERR("esd_retry = %d, g_trigger_disp_esd_recovery true\n", esd_retry);
-  #ifdef CONFIG_MI_DISP_ESD_CHECK
+  #ifdef CONFIG_MI_DISP_ESD_CHECK 
 -			if (g_esd_ctx->panel_init) {
 +			if (g_esd_ctx && g_esd_ctx->panel_init) {
  				atomic_set(&g_esd_ctx->ext_te_event, 1);
  				wake_up_interruptible(&g_esd_ctx->ext_te_wq);
  				nvt_esd_check_enable(false);
+--- a/drivers/gpu/mediatek/mt-plat/mtk_gpu_utility.h
++++ b/drivers/gpu/mediatek/mt-plat/mtk_gpu_utility.h
+@@ -90,7 +90,7 @@
+ bool mtk_dvfs_loading_mode(int i32LoadingMode);
+ bool mtk_get_dvfs_loading_mode(unsigned int *pui32LoadingMode);
+ bool mtk_set_fastdvfs_mode(unsigned int u32Mode);
+-bool mtk_get_fastdvfs_mode(unsigned int *pui32Mode);
++bool mtk_get_fastdvfs_mode(void *ipi_data);
+ bool mtk_set_gpu_idle(unsigned int val);
+ 
+ 
+--- a/drivers/gpu/mediatek/hal/mtk_gpu_utility.c
++++ b/drivers/gpu/mediatek/hal/mtk_gpu_utility.c
+@@ -580,22 +580,19 @@
+ }
+ EXPORT_SYMBOL(mtk_set_fastdvfs_mode);
+ 
+-unsigned int (*mtk_get_fastdvfs_mode_fp)(void) = NULL;
++void (*mtk_get_fastdvfs_mode_fp)(void *ipi_data) = NULL;
+ EXPORT_SYMBOL(mtk_get_fastdvfs_mode_fp);
+ 
+-bool mtk_get_fastdvfs_mode(unsigned int *pui32Mode)
+-{
+-	if (pui32Mode == NULL)
++bool mtk_get_fastdvfs_mode(void *ipi_data)
++{
++	if (ipi_data == NULL)
+ 		return false;
+ 
+-	if ((mtk_get_fastdvfs_mode_fp != NULL) &&
+-		(pui32Mode != NULL)) {
+-
+-		*pui32Mode = mtk_get_fastdvfs_mode_fp();
+-		return true;
+-	}
+-
+-	*pui32Mode = 0;
++	if (mtk_get_fastdvfs_mode_fp != NULL) {
++		mtk_get_fastdvfs_mode_fp(ipi_data);
++		return true;
++	}
++
+ 	return false;
+ }
+ EXPORT_SYMBOL(mtk_get_fastdvfs_mode);
+--- a/drivers/gpu/mediatek/gpufreq/v2/gpufreq_debug.c
++++ b/drivers/gpu/mediatek/gpufreq/v2/gpufreq_debug.c
+@@ -353,7 +353,7 @@
+ 		"[id]", "[name]", "[priority]",
+ 		"[ceiling]", "[floor]", "[c_enable]", "[f_enable]");
+ 
+-	for (i = 0; i < LIMIT_NUM; i++) {
++	for (i = 0; i <= LIMIT_FPSGO; i++) {
+ 		seq_printf(m, "%4d %15s %11d %10d %8d %11d %11d\n",
+ 			i, limit_table[i].name,
+ 			limit_table[i].priority,
+--- a/drivers/gpu/mediatek/gpufreq/v2/gpuppm.c
++++ b/drivers/gpu/mediatek/gpufreq/v2/gpuppm.c
+@@ -155,7 +155,7 @@
+ 	}
+ 
+ 	/* find the largest ceiling */
+-	for (i = 0; i < LIMIT_NUM; i++) {
++	for (i = 0; i <= LIMIT_FPSGO; i++) {
+ 		/* skip default value */
+ 		if (limit_table[i].ceiling != GPUPPM_DEFAULT_IDX &&
+ 			limit_table[i].c_enable == LIMIT_ENABLE &&
+@@ -167,7 +167,7 @@
+ 	}
+ 
+ 	/* find the smallest floor */
+-	for (i = 0; i < LIMIT_NUM; i++) {
++	for (i = 0; i <= LIMIT_FPSGO; i++) {
+ 		/* skip default value */
+ 		if (limit_table[i].floor != GPUPPM_DEFAULT_IDX &&
+ 			limit_table[i].f_enable == LIMIT_ENABLE &&
+@@ -441,7 +441,9 @@
+ 	GPUFREQ_TRACE_START("target=%d, limiter=%d, ceiling_info=%d, floor_info=%d",
+ 		target, limiter, ceiling_info, floor_info);
+ 
+-	if (limiter < 0 || limiter >= LIMIT_NUM) {
++	if (limiter == LIMIT_POWERHAL)
++		limiter = LIMIT_FPSGO;
++	if (limiter < 0 || limiter > LIMIT_FPSGO) {
+ 		GPUFREQ_LOGE("invalid limiter: %d (EINVAL)", limiter);
+ 		ret = GPUFREQ_EINVAL;
+ 		goto done;
+@@ -495,7 +497,9 @@
+ 	struct gpuppm_limit_info *limit_table = NULL;
+ 	int ret = GPUFREQ_SUCCESS;
+ 
+-	if (limiter < 0 || limiter >= LIMIT_NUM) {
++	if (limiter == LIMIT_POWERHAL)
++		limiter = LIMIT_FPSGO;
++	if (limiter < 0 || limiter > LIMIT_FPSGO) {
+ 		GPUFREQ_LOGE("invalid limiter: %d (EINVAL)", limiter);
+ 		ret = GPUFREQ_EINVAL;
+ 		goto done;
+--- a/drivers/gpu/mediatek/gpufreq/v2/gpufreq_v2.c
++++ b/drivers/gpu/mediatek/gpufreq/v2/gpufreq_v2.c
+@@ -1001,6 +1001,9 @@
+ 	if (ret)
+ 		goto done;
+ 
++	if (limiter == LIMIT_POWERHAL)
++		limiter = LIMIT_FPSGO;
++
+ 	GPUFREQ_LOGD("target: %s, limiter: %d, ceiling_info: %d, floor_info: %d",
+ 		target == TARGET_STACK ? "STACK" : "GPU",
+ 		limiter, ceiling_info, floor_info);
+@@ -1425,6 +1428,9 @@
+ 	ret = gpufreq_validate_target(&target);
+ 	if (ret)
+ 		goto done;
++
++	if (limiter == LIMIT_POWERHAL)
++		limiter = LIMIT_FPSGO;
+ 
+ 	/* implement on EB */
+ 	if (g_gpueb_support) {
+--- a/drivers/gpu/mediatek/ged/src/ged_main.c
++++ b/drivers/gpu/mediatek/ged/src/ged_main.c
+@@ -777,7 +777,7 @@
+ 		fastdvfs_proc_init();
+ 		fdvfs_init();
+ 		GED_LOGI("@%s: fdvfs init done\n", __func__);
+-		g_is_bringup = (g_ged_gpu_freq_notify_support == 0)? 1: 0;
++		g_is_bringup = ged_gpufreq_bringup();
+ 	} else //Legacy non-gpueb platform
+ 		g_is_bringup = ged_gpufreq_bringup();
+ 
+--- a/drivers/gpu/mediatek/ged/src/ged_eb.c
++++ b/drivers/gpu/mediatek/ged/src/ged_eb.c
+@@ -1399,10 +1399,8 @@
+ {
+ 	unsigned int real_offset = offset;
+ 
+-	if (!mtk_gpueb_dvfs_sysram_base_addr) {
+-		GED_LOGE("%s: sysram_base_addr is Null. offset(%d)", __func__, offset);
++	if (!mtk_gpueb_dvfs_sysram_base_addr)
+ 		return -EADDRNOTAVAIL;
+-	}
+ 
+ 	if (ged_fp && ged_fp->get_sysram) {
+ 		// use virtual offset to query real offset
+--- a/drivers/cpufreq/mediatek-cpufreq-hw.c
++++ b/drivers/cpufreq/mediatek-cpufreq-hw.c
+@@ -309,7 +309,7 @@
+ 	data = policy->driver_data;
+ 
+ 	latency = readl_relaxed(data->reg_bases[REG_FREQ_LATENCY]) * 1000;
+-	if (!latency)
++	if (!latency || latency > CPUFREQ_DEFAULT_TRANSITION_LATENCY_NS)
+ 		latency = CPUFREQ_DEFAULT_TRANSITION_LATENCY_NS;
+ 
+ 	policy->cpuinfo.transition_latency = latency;
+--- a/drivers/gpu/drm/mediatek/mediatek_v2/mtk_layering_rule_base.h
++++ b/drivers/gpu/drm/mediatek/mediatek_v2/mtk_layering_rule_base.h
+@@ -223,5 +223,53 @@
+ int mtk_layering_rule_ioctl(struct drm_device *drm, void *data,
+ 	struct drm_file *file_priv);
+ 
++/*
++ * Android 16 (aristotle) MTK HWC v2 layering rule ABI (384B info / 72B config):
++ * adds 4th display slot, disp_caps[4], active_config_id[4], disp_idx/disp_list,
++ * and 8B buffer_id inside layer_config. Defined privately here to keep UAPI
++ * mediatek_drm.h & all exported symbol CRCs untouched.
++ */
++struct drm_mtk_layer_config_v2 {
++	__u32 ovl_id;
++	__u32 src_fmt;
++	int dataspace;
++	__u32 dst_offset_x, dst_offset_y;
++	__u32 dst_width, dst_height;
++	int ext_sel_layer;
++	__u32 src_offset_x, src_offset_y;
++	__u32 src_width, src_height;
++	__u32 layer_caps;
++	__u32 clip;
++	__u64 buffer_id;
++	__u8 compress;
++	__u8 secure;
++	__u8 pad[6];
++};
++
++struct drm_mtk_layering_info_v2 {
++	__u64 input_config[4];
++	int disp_mode[4];
++	int disp_mode_idx[4];
++	int layer_num[4];
++	int gles_head[4];
++	int gles_tail[4];
++	int disp_caps[4];
++	int active_config_id[4];
++	int hrt_num;
++	int disp_idx;
++	int disp_list;
++	int res_idx;
++	__u32 hrt_weight;
++	__u32 hrt_idx;
++	__u64 mml_cfg[4];
++	__u8 reserved[0x180 - 0xc8];
++};
++
++#define DRM_IOCTL_MTK_LAYERING_RULE_V2 DRM_IOWR(DRM_COMMAND_BASE + \
++		DRM_MTK_LAYERING_RULE, struct drm_mtk_layering_info_v2)
++
++int mtk_layering_rule_ioctl_v2(struct drm_device *drm, void *data,
++	struct drm_file *file_priv);
++
+ bool is_triple_disp(struct drm_mtk_layering_info *disp_info);
+ #endif
+--- a/drivers/gpu/drm/mediatek/mediatek_v2/mtk_layering_rule_base.c
++++ b/drivers/gpu/drm/mediatek/mediatek_v2/mtk_layering_rule_base.c
+@@ -3595,3 +3595,142 @@
+ 
+ 	return 0;
+ }
++
++static DEFINE_MUTEX(mtk_layering_v2_lock);
++
++int mtk_layering_rule_ioctl_v2(struct drm_device *dev, void *data,
++			       struct drm_file *file_priv)
++{
++	struct drm_mtk_layering_info_v2 *u2 = data;
++	struct drm_mtk_layering_info kinfo;
++	struct drm_mtk_layer_config_v2 *v2_buf[HRT_DISP_TYPE_NUM] = { NULL };
++	struct drm_mtk_layer_config *v1_buf[HRT_DISP_TYPE_NUM] = { NULL };
++	int d, i, ret = 0;
++
++	BUILD_BUG_ON(sizeof(struct drm_mtk_layer_config_v2) != 0x48);
++	BUILD_BUG_ON(sizeof(struct drm_mtk_layering_info_v2) != 0x180);
++
++	mutex_lock(&mtk_layering_v2_lock);
++	memset(&kinfo, 0, sizeof(kinfo));
++
++	for (d = 0; d < HRT_DISP_TYPE_NUM; d++) {
++		int n = u2->layer_num[d];
++
++		kinfo.disp_mode[d] = u2->disp_mode[d];
++		kinfo.disp_mode_idx[d] = u2->disp_mode_idx[d];
++		kinfo.layer_num[d] = n;
++		kinfo.gles_head[d] = u2->gles_head[d];
++		kinfo.gles_tail[d] = u2->gles_tail[d];
++
++		if (n < 0 || n > 64) {
++			DDPPR_ERR("[HRT-v2] invalid layer_num[%d]=%d\n", d, n);
++			ret = -EINVAL;
++			goto out_free;
++		}
++		if (n == 0)
++			continue;
++		if (!u2->input_config[d]) {
++			DDPPR_ERR("[HRT-v2] null input_config[%d] for n=%d\n", d, n);
++			ret = -EINVAL;
++			goto out_free;
++		}
++
++		v2_buf[d] = vzalloc(sizeof(*v2_buf[d]) * n);
++		v1_buf[d] = vzalloc(sizeof(*v1_buf[d]) * n);
++		if (!v2_buf[d] || !v1_buf[d]) {
++			ret = -ENOMEM;
++			goto out_free;
++		}
++
++		if (copy_from_user(v2_buf[d], u64_to_user_ptr(u2->input_config[d]),
++				   sizeof(*v2_buf[d]) * n)) {
++			DDPPR_ERR("[HRT-v2] copy_from_user failed disp=%d n=%d\n", d, n);
++			ret = -EFAULT;
++			goto out_free;
++		}
++
++		for (i = 0; i < n; i++) {
++			v1_buf[d][i].ovl_id = v2_buf[d][i].ovl_id;
++			v1_buf[d][i].src_fmt = v2_buf[d][i].src_fmt;
++			v1_buf[d][i].dataspace = v2_buf[d][i].dataspace;
++			v1_buf[d][i].dst_offset_x = v2_buf[d][i].dst_offset_x;
++			v1_buf[d][i].dst_offset_y = v2_buf[d][i].dst_offset_y;
++			v1_buf[d][i].dst_width = v2_buf[d][i].dst_width;
++			v1_buf[d][i].dst_height = v2_buf[d][i].dst_height;
++			v1_buf[d][i].ext_sel_layer = v2_buf[d][i].ext_sel_layer;
++			v1_buf[d][i].src_offset_x = v2_buf[d][i].src_offset_x;
++			v1_buf[d][i].src_offset_y = v2_buf[d][i].src_offset_y;
++			v1_buf[d][i].src_width = v2_buf[d][i].src_width;
++			v1_buf[d][i].src_height = v2_buf[d][i].src_height;
++			v1_buf[d][i].layer_caps = v2_buf[d][i].layer_caps;
++			v1_buf[d][i].clip = v2_buf[d][i].clip;
++			v1_buf[d][i].compress = v2_buf[d][i].compress;
++			v1_buf[d][i].secure = v2_buf[d][i].secure;
++		}
++		kinfo.input_config[d] = v1_buf[d];
++	}
++
++	/* debug_mode=1 uses kernel pointers directly; we must free layering_info buffers after */
++	ret = layering_rule_start(&kinfo, 1, dev);
++
++	for (d = 0; d < HRT_DISP_TYPE_NUM; d++) {
++		if (layering_info.input_config[d]) {
++			vfree(layering_info.input_config[d]);
++			layering_info.input_config[d] = NULL;
++		}
++		if (layering_info.mml_cfg[d]) {
++			vfree(layering_info.mml_cfg[d]);
++			layering_info.mml_cfg[d] = NULL;
++		}
++	}
++
++	if (ret < 0) {
++		DDPPR_ERR("[HRT-v2] layering_rule_start error:%d\n", ret);
++		goto out_free;
++	}
++
++	u2->hrt_num = kinfo.hrt_num;
++	u2->res_idx = kinfo.res_idx;
++	u2->hrt_weight = kinfo.hrt_weight;
++	u2->hrt_idx = kinfo.hrt_idx;
++
++	for (d = 0; d < HRT_DISP_TYPE_NUM; d++) {
++		int n = kinfo.layer_num[d];
++
++		u2->gles_head[d] = kinfo.gles_head[d];
++		u2->gles_tail[d] = kinfo.gles_tail[d];
++
++		if (n <= 0 || !v1_buf[d] || !v2_buf[d])
++			continue;
++
++		for (i = 0; i < n; i++) {
++			v2_buf[d][i].ovl_id = v1_buf[d][i].ovl_id;
++			v2_buf[d][i].src_fmt = v1_buf[d][i].src_fmt;
++			v2_buf[d][i].dataspace = v1_buf[d][i].dataspace;
++			v2_buf[d][i].dst_offset_x = v1_buf[d][i].dst_offset_x;
++			v2_buf[d][i].dst_offset_y = v1_buf[d][i].dst_offset_y;
++			v2_buf[d][i].dst_width = v1_buf[d][i].dst_width;
++			v2_buf[d][i].dst_height = v1_buf[d][i].dst_height;
++			v2_buf[d][i].ext_sel_layer = v1_buf[d][i].ext_sel_layer;
++			v2_buf[d][i].src_offset_x = v1_buf[d][i].src_offset_x;
++			v2_buf[d][i].src_offset_y = v1_buf[d][i].src_offset_y;
++			v2_buf[d][i].src_width = v1_buf[d][i].src_width;
++			v2_buf[d][i].src_height = v1_buf[d][i].src_height;
++			v2_buf[d][i].layer_caps = v1_buf[d][i].layer_caps;
++			v2_buf[d][i].clip = v1_buf[d][i].clip;
++			v2_buf[d][i].compress = v1_buf[d][i].compress;
++			v2_buf[d][i].secure = v1_buf[d][i].secure;
++		}
++		if (copy_to_user(u64_to_user_ptr(u2->input_config[d]), v2_buf[d],
++				 sizeof(*v2_buf[d]) * n))
++			DDPPR_ERR("[HRT-v2] copy_to_user failed disp=%d n=%d\n", d, n);
++	}
++
++out_free:
++	for (d = 0; d < HRT_DISP_TYPE_NUM; d++) {
++		vfree(v1_buf[d]);
++		vfree(v2_buf[d]);
++	}
++	mutex_unlock(&mtk_layering_v2_lock);
++	return 0;
++}
+--- a/drivers/gpu/drm/mediatek/mediatek_v2/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mediatek_v2/mtk_drm_drv.c
+@@ -5010,7 +5010,7 @@
+ 			  DRM_AUTH | DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(MTK_SESSION_DESTROY, mtk_drm_session_destroy_ioctl,
+ 			  DRM_AUTH | DRM_RENDER_ALLOW),
+-	DRM_IOCTL_DEF_DRV(MTK_LAYERING_RULE, mtk_layering_rule_ioctl,
++	DRM_IOCTL_DEF_DRV(MTK_LAYERING_RULE_V2, mtk_layering_rule_ioctl_v2,
+ 			  DRM_AUTH | DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(MTK_CRTC_GETFENCE, mtk_drm_crtc_getfence_ioctl,
+ 			  DRM_AUTH | DRM_RENDER_ALLOW),
+--- a/drivers/gpu/drm/mediatek/mediatek_v2/mtk_drm_crtc.c
++++ b/drivers/gpu/drm/mediatek/mediatek_v2/mtk_drm_crtc.c
+@@ -3363,7 +3363,7 @@
+ 	int crtc_mask = 0x1 << index;
+ 	int need_skip = crtc_state->prop_val[CRTC_PROP_SKIP_CONFIG];
+ 	unsigned int prop_lye_idx;
+-	unsigned int pan_disp_frame_weight = 4;
++	unsigned int pan_disp_frame_weight = 800;
+ 	bool hrt_valid = false;
+ 
+ 	mutex_lock(&mtk_drm->lyeblob_list_mutex);
+--- a/drivers/input/misc/aw8697_haptic/aw86927.c
++++ b/drivers/input/misc/aw8697_haptic/aw86927.c
+@@ -2766,12 +2766,12 @@
+ 	aw86927_haptic_raminit(aw86927, true);
+ 	aw86927_haptic_stop(aw86927);
+ 	aw86927_set_base_addr(aw86927);
+-	len += snprintf(buf + len, PAGE_SIZE - len, "aw86927_haptic_ram:\n");
+-	for (i = 0; i < aw86927->ram.len; i++) {
++	len += sysfs_emit_at(buf, len, "aw86927_haptic_ram:\n");
++	for (i = 0; i < aw86927->ram.len && len < PAGE_SIZE - 5; i++) {
+ 		aw86927_read_ram_data(aw86927, &reg_val);
+-		len += snprintf(buf + len, PAGE_SIZE - len, "%02X,", reg_val);
++		len += sysfs_emit_at(buf, len, "%02X,", reg_val);
+ 	}
+-	len += snprintf(buf + len, PAGE_SIZE - len, "\n");
++	len += sysfs_emit_at(buf, len, "\n");
+ 	/* RAMINIT Disable */
+ 	aw86927_haptic_raminit(aw86927, false);
+ 	return len;
+@@ -4724,12 +4724,12 @@
+ 				aw_dbg("%s: aw86927->effect_id=%d , aw86927->activate_mode = %d\n",
+ 					__func__, aw86927->effect_id,
+ 					aw86927->activate_mode);
+-				length_ms = aw86927_effect_length_ms(
+-						aw86927->effect_id);
++				/* Match stock 5.10 xaga haptic.ko: prefer DT wf play_rate_us (20-28ms) */
++				length_ms = aw86927->predefined[
++					aw86927->effect_id].play_rate_us / 1000;
+ 				if (!length_ms)
+-					length_ms = aw86927->predefined[
+-						aw86927->effect_id].play_rate_us
+-							/ 1000;
++					length_ms = aw86927_effect_length_ms(
++						aw86927->effect_id);
+ 				/*second data*/
+ 				data[1] = length_ms / 1000;
+ 				/*millisecond data*/

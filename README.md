@@ -11,6 +11,7 @@
 | 路径 | 说明 |
 | --- | --- |
 | `patches/xaga_73_hyperos4_modules.patch` | 7.3 ACK 内核双 ABI 驱动补丁（同时兼容 xaga 原生主系统与 13T 新版 Vendor） |
+| `modules/fpsgo_73/` | Linux 7.3 原生 MTK FPSGO + PerfMgr + PowerHAL CPU/GPU QoS 桥接模块源码（`mtk_fpsgo.ko`） |
 | `scripts/build_13t_vendor_odm.sh` | 从 Xiaomi 13T `vendor`/`odm` 与 xaga 固件/TEE/驱动/校准数据构建新版 `vendor.img` & `odm.img` |
 | `scripts/wsl_build_k73_modules.sh` | 在 WSL 中增量编译并校验 7.3 ACK 内核 `.ko` 模块（vermagic / CRC / `depends` 完整性校验） |
 | `scripts/repack_kernel_images.sh` | 重新打包 `vendor_dlkm` / `vendor_boot` 镜像（含 `fsck.erofs` 与 SELinux xattr 校验） |
@@ -35,9 +36,9 @@
 - **显示 / 色彩管理 / 音频 / 震动 / 通信 / 充电**：
   - LCD 显示与小米色彩管理（关闭 AFBC、13T schema `dsi_l16_*_mi.xml` + `CcorrBaseCoef=2048` + 28 组 TAB 分隔 `miLut_0..27.txt`，并将默认生动槽位 `miLut_21..27.txt` 映射为 xaga 原厂 LCD `miLut_3_{36,42}.txt`）；
   - `pq_aidl-impl.so` `PQ_73` 轮询步进优化为 `usleep(10ms)`（C3D 15 步切换由 7.6s 降至 0.20s，护眼/色温 60 步由 30s 降至 ~0.7s，空闲 CPU 0%）；
-  - `hwcomposer.mtk_common.so` 补丁 `DrmDevice::getSupportedColorMode` 返回 `ColorMode::DISPLAY_P3 (9)`，恢复 `wideColorGamut=true` 与 SurfaceFlinger → `PQService::onColorModeChanged` `RenderIntent` 切换（专业原色 `modeId=15` / 生动 `modeId=10` / 鲜艳 `modeId=12`），同步清理 `l16_*_pq.xml` 中 13T OLED 过曝曲线并接入 xaga `cust_color_36.xml`；
+  - `hwcomposer.mtk_common.so` 补丁 `DrmDevice::getSupportedColorMode` 返回 `ColorMode::DISPLAY_P3 (9)`，恢复 `wideColorGamut=true` 与 SurfaceFlinger → `PQService::onColorModeChanged` `RenderIntent` 切换（专业原色 `modeId=15` / 生动 `modeId=10` / 鲜艳 `modeId=12`），保留 `DrmHrt::isEnabled` 配合内核 `DRM_IOCTL_MTK_LAYERING_RULE_V2` 消除超级岛/小米互传闪屏，同步清理 `l16_*_pq.xml` 中 13T OLED 过曝曲线并接入 xaga `cust_color_36.xml`；
   - NXP TFA9874 SmartPA 音频栈 + `sound_trigger.primary.default.so` 修复；
-  - AW8697 马达接入 `IVibrator/default` + Haptic 2.0；
+  - AW8697 马达还原 5.10 `xaga` 全部 179 个 `*_RTP.bin` 波形至 `/vendor/firmware/vib_170/` 及 `0809` 版 `libaachaptics.so`，保持原生 Haptic 1.0 并清理失效 13T sysfs 路径，调优 `sys.haptic.hold=4,0` 与 `sys.haptic.scroll.edge=1,2` 恢复设置边界回弹震感；
   - NXP SN110T NFC、`conninfra_loader`、xaga 原厂 `batterysecret`（67W 快充；`xagapro` 120W 需替换为 `xagapro` 原厂 `batterysecret`）。
 - **USB Gadget / MTP & 互传**：修复 USB Gadget AIDL HAL 权限与 `configfs`/`functionfs` SELinux 规则，修复 `p2p_supplicant_overlay.conf`（`p2p_no_group_iface=1`）。
 - **相机与硬件视频编解码（MT6895 ISP7 + Codec2）**：
@@ -45,9 +46,12 @@
   - 修复 `libwa_sat.so` linker namespace（`/system` → `/vendor`）、`libcameracustom.so` 录像单 RAW 模式（`custom5`）、`libmtkcam_thirdparty.customer.so` SAT 镜头数限制（排除 2MP 微距避免 2x 偏色及 1080P30 卡顿）、`libmtkcam_hal_core_featurepolicy.so` 4K/1080P 切换 `mcnrConfig.dsNum` 崩溃；
   - 启用 `media_codecs_c2.xml` + Dolby 音频，并在 `ueventd.rc` / `init.mt6895.rc` 仅向 `media:system` 开放 `/dev/video0..3`（同时移除 `media.c2` 的 `camera` 组），完整恢复全部 20 个 `c2.mtk.*` 硬件编解码器且规避 `/dev/video78`（`dpe-vid`）内核告警卡死。
 
-### 2. 7.3 ACK 内核双 ABI 模块补丁 (`patches/xaga_73_hyperos4_modules.patch`)
+### 2. 7.3 ACK 内核双 ABI 模块补丁 (`patches/xaga_73_hyperos4_modules.patch` & `modules/fpsgo_73/`)
 全部采用**双 ABI 兼容设计**（不破坏 xaga 原生系统，同时支持 13T 新版 Vendor）：
-- `mediatek-drm.ko`：CCORR 13-bit 与 PQ 代理兼容；
+- `mediatek-drm.ko`：CCORR 13-bit 与 PQ 代理兼容；新增 13T Android 16 HWC 384B/72B `DRM_IOCTL_MTK_LAYERING_RULE_V2` 双 ABI 转换（保留 UAPI 符号 CRC 不变）与 `pan_disp_frame_weight=800`，修复超级岛 / 小米互传 OVL underrun 闪屏；
+- `mtk_fpsgo.ko`（`modules/fpsgo_73/`）：Linux 7.3 原生 MTK FPSGO + PerfMgr + PowerHAL CPU/GPU QoS 桥接模块，支持三集群 `freq_qos`、`LIMIT_FPSGO` GPU 调频与 GPU-bound 游戏温控功耗优化；
+- `mtk_gpu_hal.ko` / `mtk_gpufreq_wrapper.ko` / `ged.ko` / `mediatek-cpufreq-hw.ko`：修复 `mtk_get_fastdvfs_mode` 签名、`LIMIT_POWERHAL → LIMIT_FPSGO` 边界映射、`ged_gpufreq_bringup()`、空 `sysram_base_addr` 日志刷屏与 `transition_latency` 上限保护；
+- `haptic.ko`（`aw86927.c`）：修复 `aw86927_ram_show()` `PAGE_SIZE` 溢出，并优先读取 DT `play_rate_us` 还原原厂震动播放时长；
 - `hf_manager.ko` / `audio_ipi.ko` / `i2c-mt65xx.ko` / `mali_kbase_mt6895.ko` / `wlan_drv_gen4m_6895.ko`：传感器、音频、GPU、Wi-Fi P2P/互传兼容修复；
 - `nvt36672c.ko`：修复 ESD 恢复流程中 `g_esd_ctx` 空指针解引用；
 - `imgsensor.ko`：双 ABI 兼容修复 13T HAL 与 7.3 内核 `pclk = 0` 黑屏问题；
@@ -58,11 +62,13 @@
 
 ---
 
-## 当前进度（截至 v36）
+## 当前进度（截至 v37）
 
 ### 已验证正常
-- [x] 系统稳定开机、桌面与基础硬件（LCD 显示、触控、Wi-Fi、蓝牙、音频、震动、67W 快充、NFC）
-- [x] 屏幕色彩与广色域管理（`wideColorGamut=true`，专业原色 / 生动 / 鲜艳小米官方调教、护眼模式、色温调节均正常且 0.2s 丝滑切换）
+- [x] 系统稳定开机、桌面与基础硬件（LCD 显示、触控、Wi-Fi、蓝牙、音频、67W 快充、NFC）
+- [x] 屏幕色彩与广色域管理（`wideColorGamut=true`，专业原色 / 生动 / 鲜艳小米官方调教、护眼模式、色温调节 0.2s 丝滑切换；超级岛 / 小米互传无闪屏与 underrun）
+- [x] GPU / FPSGO 调度与高负载游戏（《终末地》等）温控功耗表现正常
+- [x] AW8697 原厂 179 个 RTP 波形震动反馈与设置边界回弹震感正常
 - [x] Beanpod iSEE TEE 全套（`teei_daemon`、RPMB、Google Keybox、KeyMint 1.0、Gatekeeper 1.0、Widevine L1、Soter、IFAA、Mlipay、FIDO、MTD、MRM）
 - [x] 侧边指纹录入、息屏/亮屏指纹解锁与锁屏密码设置（`FingerprintProvider/defaultHIDL`，`FingerprintEngi` 0% 静默休眠）
 - [x] USB MTP 文件传输与小米互传（Wi-Fi P2P）
