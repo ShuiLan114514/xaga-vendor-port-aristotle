@@ -20,7 +20,7 @@
 | `scripts/build_dsu_from_dna.sh` / `scripts/zip64store.c` | 面向 DSU 侧载的平铺 STORE ZIP64 多分区打包工具 |
 | `PHASE0_AUDIT_REPORT.md` | 13T (`aristotle`) 与 xaga 硬件/HAL/TEE/驱动差异审计报告 |
 | `out/ko/SHA256SUMS.txt` | 当前已编译内核模块的 SHA-256 校验清单 |
-| `out/release_vendor_odm/README.txt` | 已验证 `vendor.img` & `odm.img`（v9）构建说明与校验清单 |
+| `out/release_vendor_odm/README.txt` | 已验证 `vendor.img` & `odm.img`（v37）构建说明与校验清单 |
 
 ---
 

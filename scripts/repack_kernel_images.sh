@@ -4,6 +4,7 @@ set -euo pipefail
 KO_DIR=/mnt/e/Xaga-6.12-Vendor/out/ko
 ORIG_STAGE=/home/cafeslneko/work/xaga-73-stage/all
 OUT_DIR=/mnt/e/Xaga-6.12-Vendor/out
+VBOOT_STOCK=/mnt/d/XagaEvalTemp/out-73/vendor_boot.img
 VBOOT_IN="$OUT_DIR/vendor_boot_nomiext.img"
 VBOOT_OUT="$OUT_DIR/vendor_boot_hyperos4.img"
 VDLKM_IN=/mnt/d/XagaEvalTemp/out-73/vendor_dlkm_fixed.img
@@ -20,11 +21,15 @@ echo "=== [1/4] Verify built .ko depends= vs original staged .ko ==="
 for ko in "$KO_DIR"/*.ko; do
   bn=$(basename "$ko")
   orig="$ORIG_STAGE/$bn"
-  d_old=$(llvm-strings "$orig" | sed -n 's/^depends=//p' | head -n 1)
   d_new=$(llvm-strings "$ko" | sed -n 's/^depends=//p' | head -n 1)
-  echo "  $bn: depends old=[$d_old] new=[$d_new]"
-  if [ "$d_old" != "$d_new" ]; then
-    echo "  WARNING: depends changed on $bn!"
+  if [ -f "$orig" ]; then
+    d_old=$(llvm-strings "$orig" | sed -n 's/^depends=//p' | head -n 1)
+    echo "  $bn: depends old=[$d_old] new=[$d_new]"
+    if [ "$d_old" != "$d_new" ]; then
+      echo "  WARNING: depends changed on $bn!"
+    fi
+  else
+    echo "  $bn (out-of-tree): depends=[$d_new]"
   fi
 done
 
@@ -37,13 +42,27 @@ with zipfile.ZipFile('/mnt/c/Users/16775/Downloads/Magisk-v25.2.zip') as z:
 PY
 chmod 0755 "$TMP/magiskboot"
 
+if [ ! -f "$VBOOT_IN" ]; then
+  VBOOT_IN="$TMP/vendor_boot_nomiext.img"
+  python3 /mnt/e/Xaga-6.12-Vendor/scripts/patch_vendor_boot_nomiext.py \
+    "$VBOOT_STOCK" \
+    "$VBOOT_IN" \
+    "$TMP/magiskboot decompress - -" \
+    "$TMP/magiskboot compress=lz4_legacy - -"
+fi
+
+VBOOT_KOS=(
+  "$KO_DIR/mediatek-drm.ko"
+  "$KO_DIR/i2c-mt65xx.ko"
+)
+[ -f "$KO_DIR/mediatek-cpufreq-hw.ko" ] && VBOOT_KOS+=("$KO_DIR/mediatek-cpufreq-hw.ko")
+
 python3 /mnt/e/Xaga-6.12-Vendor/scripts/patch_vendor_boot_modules.py \
   "$VBOOT_IN" \
   "$VBOOT_OUT" \
   "$TMP/magiskboot decompress - -" \
   "$TMP/magiskboot compress=lz4_legacy - -" \
-  "$KO_DIR/mediatek-drm.ko" \
-  "$KO_DIR/i2c-mt65xx.ko"
+  "${VBOOT_KOS[@]}"
 
 echo "=== [3/4] Unpack vendor_dlkm_fixed.img and repack vendor_dlkm_hyperos4.img ==="
 mkdir -p "$TMP/dlkm_tree"
@@ -62,6 +81,20 @@ for ko in "$KO_DIR"/*.ko; do
     REPLACED_LIST+=("$bn")
   fi
 done
+
+# Install out-of-tree mtk_fpsgo.ko into vendor_dlkm and register in modules.dep / modules.load
+if [ -f "$KO_DIR/mtk_fpsgo.ko" ]; then
+  cp -f "$KO_DIR/mtk_fpsgo.ko" "$TMP/dlkm_tree/lib/modules/mtk_fpsgo.ko"
+  chmod 0644 "$TMP/dlkm_tree/lib/modules/mtk_fpsgo.ko"
+  if ! awk '$0 ~ /^\/vendor_dlkm\/lib\/modules\/mtk_fpsgo\.ko:/ { found=1 } END { exit !found }' "$TMP/dlkm_tree/lib/modules/modules.dep"; then
+    echo "/vendor_dlkm/lib/modules/mtk_fpsgo.ko: /vendor_dlkm/lib/modules/mtk_gpufreq_wrapper.ko /vendor_dlkm/lib/modules/mtk_gpu_hal.ko" >> "$TMP/dlkm_tree/lib/modules/modules.dep"
+  fi
+  if ! awk '$0 == "mtk_fpsgo.ko" { found=1 } END { exit !found }' "$TMP/dlkm_tree/lib/modules/modules.load"; then
+    echo "mtk_fpsgo.ko" >> "$TMP/dlkm_tree/lib/modules/modules.load"
+  fi
+  echo "  vendor_dlkm installed out-of-tree mtk_fpsgo.ko ($(stat -c %s "$KO_DIR/mtk_fpsgo.ko")B)"
+  REPLACED_LIST+=("mtk_fpsgo.ko")
+fi
 
 if [ "${#REPLACED_LIST[@]}" -lt 5 ]; then
   echo "ERROR: Expected at least 5 modules replaced in vendor_dlkm, got ${#REPLACED_LIST[@]}"
@@ -125,8 +158,7 @@ PY
 
 echo "=== FINAL SHA-256 CHECKSUMS ==="
 sha256sum \
-  /mnt/d/XagaEvalTemp/out-73/vendor_boot.img \
-  "$VBOOT_IN" \
+  "$VBOOT_STOCK" \
   "$VBOOT_OUT" \
   "$VDLKM_IN" \
   "$VDLKM_OUT"

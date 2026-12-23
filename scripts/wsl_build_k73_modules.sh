@@ -55,7 +55,8 @@ else:
     target_mods = {
         'audio_ipi', 'hf_manager', 'mediatek-drm', 'mali_kbase_mt6895',
         'i2c-mt65xx', 'wlan_drv_gen4m_6895', 'imgsensor', 'mtk-cam-isp',
-        'mtk_hcp', 'mtk_imgsys_v4l2', 'apusys',
+        'mtk_hcp', 'mtk_imgsys_v4l2', 'apusys', 'nvt36672c', 'haptic',
+        'mediatek-cpufreq-hw', 'mtk_gpu_hal', 'mtk_gpufreq_wrapper', 'ged',
     }
 syms = {}  # sym_name -> (crc_hex, module, export_type, ns)
 target_exported = set()
@@ -208,6 +209,12 @@ TARGETS=(
   drivers/media/platform/mtk-isp/mtk-hcp/mtk_hcp.ko
   drivers/media/platform/mtk-isp/imgsys/mtk_imgsys_v4l2.ko
   drivers/misc/mediatek/apusys/apusys.ko
+  drivers/input/touchscreen/NVT36672C/nvt36672c.ko
+  drivers/input/misc/aw8697_haptic/haptic.ko
+  drivers/cpufreq/mediatek-cpufreq-hw.ko
+  drivers/gpu/mediatek/hal/mtk_gpu_hal.ko
+  drivers/gpu/mediatek/gpufreq/v2/mtk_gpufreq_wrapper.ko
+  drivers/gpu/mediatek/ged/ged.ko
 )
 # Also include mtk_cam_isp / mtk-cam-isp if present in paths.tsv
 cam_rel=$(awk -F'\t' '$1 ~ /cam_isp|cam-isp/ { sub(/^\/home\/cafeslneko\/work\/xaga-ack-73-out\//, "", $2); print $2 }' /home/cafeslneko/work/xaga-73-stage/paths.tsv || true)
@@ -228,11 +235,26 @@ make -C "$SRC" O="$OUT" \
   ARCH=arm64 LLVM=1 LLVM_IAS=1 PRODUCT_NAME=xaga CONFIG_RUST= \
   -j"$(nproc)" "${TARGETS[@]}" < /dev/null
 
+BUILD_FPSGO=0
+if [ -z "${ONLY_TARGETS:-}" ] && [ -d /mnt/e/Xaga-6.12-Vendor/modules/fpsgo_73 ]; then
+  echo "=== [3b/4] Compiling out-of-tree modules/fpsgo_73 (mtk_fpsgo.ko) ==="
+  cp -a /mnt/e/Xaga-6.12-Vendor/modules/fpsgo_73 "$BASE/fpsgo_73"
+  cat "$OUT/vmlinux.symvers" > "$BASE/fpsgo.symvers"
+  [ -f "$OUT/Module.symvers" ] && cat "$OUT/Module.symvers" >> "$BASE/fpsgo.symvers"
+  make -C "$SRC" O="$OUT" M="$BASE/fpsgo_73" \
+    KBUILD_EXTRA_SYMBOLS="$BASE/fpsgo.symvers" \
+    ARCH=arm64 LLVM=1 LLVM_IAS=1 PRODUCT_NAME=xaga CONFIG_RUST= \
+    -j"$(nproc)" modules < /dev/null
+  BUILD_FPSGO=1
+fi
+
 echo "=== [4/4] Stripping debuginfo, verifying vermagic & 100% __versions CRC match ==="
 mkdir -p "$OUT_KO_DIR"
 if [ -z "${ONLY_TARGETS:-}" ]; then
   rm -f "$OUT_KO_DIR"/*.ko "$OUT_KO_DIR"/*.unstripped "$OUT_KO_DIR"/SHA256SUMS.txt
 fi
+
+REF_VERMAGIC=$(llvm-strings /home/cafeslneko/work/xaga-73-stage/all/ged.ko | sed -n 's/^vermagic=//p' | head -n 1)
 
 for t in "${TARGETS[@]}"; do
   ko="$OUT/$t"
@@ -254,12 +276,28 @@ for t in "${TARGETS[@]}"; do
   fi
 done
 
+if [ "$BUILD_FPSGO" = "1" ]; then
+  ko="$BASE/fpsgo_73/mtk_fpsgo.ko"
+  bn="mtk_fpsgo.ko"
+  [ -f "$ko" ] || { echo "ERROR: missing built module $ko"; exit 1; }
+  cp -f "$ko" "$OUT_KO_DIR/${bn}.unstripped"
+  llvm-strip --strip-debug -o "$OUT_KO_DIR/$bn" "$ko"
+  vm_new=$(llvm-strings "$OUT_KO_DIR/$bn" | sed -n 's/^vermagic=//p' | head -n 1)
+  echo "  $bn (out-of-tree): new=$(stat -c %s "$OUT_KO_DIR/$bn")B"
+  echo "    vermagic=[$vm_new]"
+  if [ "$vm_new" != "$REF_VERMAGIC" ]; then
+    echo "ERROR: VERMAGIC MISMATCH on $bn! expected=[$REF_VERMAGIC] new=[$vm_new]"
+    exit 1
+  fi
+fi
+
 # Strict Python ELF __versions CRC verifier
-python3 - << 'EOPY'
-import glob, os, struct, subprocess
+python3 - "$BASE/clean_vmlinux.symvers" << 'EOPY'
+import glob, os, re, struct, subprocess, sys
 
 out_dir = "/mnt/e/Xaga-6.12-Vendor/out/ko"
 orig_dir = "/home/cafeslneko/work/xaga-73-stage/all"
+symvers_path = sys.argv[1]
 
 def read_versions(ko_path):
     # Find __versions section offset & size via llvm-readelf -S
@@ -287,13 +325,65 @@ def read_versions(ko_path):
             res[name] = crc
     return res
 
+def read_exports(ko_path):
+    r_sec = subprocess.run(["llvm-readelf", "-S", "-W", ko_path], capture_output=True, text=True, check=True)
+    sec_offs = {}
+    for line in r_sec.stdout.splitlines():
+        m = re.match(r'^\s*\[\s*(\d+)\]\s+\S+\s+\S+\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)', line)
+        if m:
+            sec_offs[int(m.group(1))] = (int(m.group(2), 16), int(m.group(3), 16))
+    r_sym = subprocess.run(["llvm-readelf", "-s", "-W", ko_path], capture_output=True, text=True, check=True)
+    ko_data = None
+    out = {}
+    for line in r_sym.stdout.splitlines():
+        if " __crc_" not in line:
+            continue
+        parts = line.split()
+        if len(parts) < 8 or not parts[7].startswith("__crc_"):
+            continue
+        sym_name = parts[7][6:]
+        val = int(parts[1], 16)
+        ndx = parts[6]
+        if ndx == "ABS":
+            crc = val & 0xFFFFFFFF
+        elif ndx.isdigit() and int(ndx) in sec_offs:
+            off, sz = sec_offs[int(ndx)]
+            if val + 4 <= sz:
+                if ko_data is None:
+                    ko_data = open(ko_path, "rb").read()
+                crc = struct.unpack_from("<I", ko_data, off + val)[0]
+            else:
+                continue
+        else:
+            continue
+        if crc != 0:
+            out[sym_name] = crc
+    return out
+
+rebuilt_exports = {}
+for ko in sorted(glob.glob(os.path.join(out_dir, "*.ko"))):
+    rebuilt_exports.update(read_exports(ko))
+
+ref_symvers = {}
+if os.path.isfile(symvers_path):
+    for line in open(symvers_path, encoding="ascii"):
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) >= 2:
+            ref_symvers[parts[1]] = int(parts[0], 16)
+
 for new_ko in sorted(glob.glob(os.path.join(out_dir, "*.ko"))):
     bn = os.path.basename(new_ko)
     orig_ko = os.path.join(orig_dir, bn)
     v_new = read_versions(new_ko)
-    v_old = read_versions(orig_ko)
+    v_old = read_versions(orig_ko) if os.path.isfile(orig_ko) else ref_symvers
     zeros = [k for k, v in v_new.items() if v == 0]
-    mismatches = [(k, hex(v_old[k]), hex(v_new[k])) for k in v_new if k in v_old and v_new[k] != v_old[k]]
+    mismatches = []
+    for k, v in v_new.items():
+        if k in rebuilt_exports:
+            if v != rebuilt_exports[k]:
+                mismatches.append((k, hex(rebuilt_exports[k]), hex(v)))
+        elif k in v_old and v != v_old[k]:
+            mismatches.append((k, hex(v_old[k]), hex(v)))
     print(f"  CRC CHECK {bn}: {len(v_new)} syms, zero_crc={len(zeros)}, mismatches={len(mismatches)}")
     if zeros:
         raise SystemExit(f"ERROR: zero CRC symbols in {bn}: {zeros[:10]}")
